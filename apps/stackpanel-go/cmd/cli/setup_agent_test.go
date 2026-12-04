@@ -12,7 +12,6 @@ import (
 	"testing"
 
 	"github.com/darkmatter/stackpanel/stackpanel-go/internal/reconcile"
-	"github.com/darkmatter/stackpanel/stackpanel-go/internal/setupagent"
 	"github.com/spf13/cobra"
 )
 
@@ -52,23 +51,6 @@ func TestResolveAgentSetupFlakeIgnoresConsumerRoot(t *testing.T) {
 	}
 	if got := resolveAgentSetupFlake("path:/explicit"); got != "path:/explicit" {
 		t.Fatalf("ignored explicit source: %s", got)
-	}
-}
-
-func TestRetainSetupChecksPreventsRemovalDuringRepair(t *testing.T) {
-	expected := reconcile.Expectations{Version: 1, RequiredChecks: []string{"declared"}}
-	report := &reconcile.Report{CheckResults: []reconcile.CheckResult{
-		{ID: "declared", Status: "pass"},
-		{ID: "failed", Status: "fail"},
-		{ID: "skipped", Status: "skipped"},
-	}}
-	retainSetupChecks(&expected, report)
-	retainSetupChecks(&expected, report)
-	if got := strings.Join(
-		expected.RequiredChecks,
-		",",
-	); got != "declared,failed,skipped" {
-		t.Fatalf("repair contract lost checks or added duplicates: %s", got)
 	}
 }
 
@@ -136,12 +118,13 @@ fi
 func TestRunFreshDoctorIsolatesShellOutputAndPaths(t *testing.T) {
 	root, executable := setupShellFixture(t)
 	var output bytes.Buffer
-	report, err := runFreshDoctor(
+	report, err := runFreshDoctorArgs(
 		context.Background(),
 		root,
 		executable,
-		"/expectations with spaces.json",
 		&output,
+		[]string{"--strict", "--scope", "runtime", "--setup-session", "session with spaces", "--json"},
+		[]string{"codegen", "files", "fileops", "checks", "verification"},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -174,12 +157,13 @@ func TestRunFreshDoctorRejectsFalseSuccess(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Setenv("TEST_DOCTOR_JSON", string(data))
-			if _, err := runFreshDoctor(
+			if _, err := runFreshDoctorArgs(
 				context.Background(),
 				root,
 				executable,
-				"/expectations.json",
 				io.Discard,
+				[]string{"--strict", "--scope", "runtime", "--setup-session", "session-id", "--json"},
+				[]string{"codegen", "files", "fileops", "checks", "verification"},
 			); err == nil {
 				t.Fatal("accepted incomplete report from a zero-exit process")
 			}
@@ -187,84 +171,20 @@ func TestRunFreshDoctorRejectsFalseSuccess(t *testing.T) {
 	}
 }
 
-func TestFreshReconciliationRequiresLock(t *testing.T) {
-	root, executable := setupShellFixture(t)
+func TestSetupShellRequiresLockAndReturnsDiagnosticTail(t *testing.T) {
+	root, _ := setupShellFixture(t)
 	if err := os.Remove(filepath.Join(root, "flake.lock")); err != nil {
 		t.Fatal(err)
 	}
-	if err := runFreshReconciliation(
-		context.Background(),
-		root,
-		executable,
-		io.Discard,
-	); err == nil ||
+	if err := runSetupShell(context.Background(), root, io.Discard, "true"); err == nil ||
 		!strings.Contains(err.Error(), "flake.lock") {
 		t.Fatalf("expected missing-lock error, got %v", err)
 	}
-}
-
-func TestFreshReconciliationReturnsDiagnosticTail(t *testing.T) {
-	root, executable := setupShellFixture(t)
+	root, _ = setupShellFixture(t)
 	t.Setenv("TEST_NIX_FAILURE", "1")
-	err := runFreshReconciliation(context.Background(), root, executable, io.Discard)
+	err := runSetupShell(context.Background(), root, io.Discard, "true")
 	if err == nil || !strings.Contains(err.Error(), "fixture evaluation failure") {
 		t.Fatalf("repair needs the actual failure diagnostic: %v", err)
-	}
-}
-
-func TestSetupPrepareRunsPlannedCommandInsideRepository(t *testing.T) {
-	root, _ := setupShellFixture(t)
-	app := filepath.Join(root, "apps", "web app")
-	if err := os.MkdirAll(app, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	step := setupagent.PrepareCommand{
-		ID:  "deps",
-		Dir: "apps/web app",
-		Argv: []string{
-			"sh",
-			"-c",
-			`pwd > lock; printf '%s' "$1" >> lock`,
-			"deps",
-			"a $b 'c'",
-		},
-	}
-	if err := runSetupPrepare(context.Background(), root, step, io.Discard); err != nil {
-		t.Fatal(err)
-	}
-	resolved, err := filepath.EvalSymlinks(app)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if data, _ := os.ReadFile(
-		filepath.Join(app, "lock"),
-	); string(
-		data,
-	) != resolved+"\na $b 'c'" {
-		t.Fatalf("command did not run unchanged in its directory: %q", data)
-	}
-	step.Argv = []string{"sh", "-c", "echo registry unreachable >&2; exit 3"}
-	if err := runSetupPrepare(
-		context.Background(),
-		root,
-		step,
-		io.Discard,
-	); err == nil ||
-		!strings.Contains(err.Error(), "registry unreachable") {
-		t.Fatalf("repair needs the command's own diagnostic: %v", err)
-	}
-	if err := os.Symlink(t.TempDir(), filepath.Join(root, "outside")); err != nil {
-		t.Fatal(err)
-	}
-	step.Dir, step.Argv = "outside", []string{"sh", "-c", "touch ran"}
-	if err := runSetupPrepare(
-		context.Background(),
-		root,
-		step,
-		io.Discard,
-	); err == nil ||
-		!strings.Contains(err.Error(), "escapes repository") {
-		t.Fatalf("command ran through a symlink out of the repository: %v", err)
 	}
 }
 
@@ -456,10 +376,9 @@ set -eu
 if test "$1" = doctor; then
   test "$2" = --strict
   test "$3" = --scope
-  test "$4" = repo,build
-  test "$5" = --build
-  test "$6" = --expectations
-  test "$8" = --json
+  test "$4" = runtime
+  test "$5" = --setup-session
+  test "$7" = --json
   printf '%s\n' "$TEST_DOCTOR_JSON"
 fi
 `)

@@ -81,7 +81,14 @@ func runPi(ctx context.Context, backend *piBackend, req RunRequest) (result RunR
 	if err != nil {
 		return result, err
 	}
-	tools, err := piTools(req.Dir, req.ReadOnly)
+	tools, err := piToolsWithCallback(req.Dir, req.ReadOnly, func(action, relPath string) {
+		if req.OnEvent != nil {
+			req.OnEvent(Event{Kind: "file", Action: action, Path: relPath, Text: action + " " + relPath})
+		}
+		if req.Stdout != nil {
+			fmt.Fprintf(req.Stdout, "Pi · %s %s\n", action, relPath)
+		}
+	})
 	if err != nil {
 		return result, err
 	}
@@ -110,6 +117,11 @@ func runPi(ctx context.Context, backend *piBackend, req RunRequest) (result RunR
 			activity = "Pi · waiting for " + spec
 		case piagent.EvToolExecutionStart:
 			activity = "Pi · " + event.ToolName
+			if rawPath, ok := event.Args["path"].(string); ok {
+				if rel, _ := relativeRepoPath(req.Dir, rawPath); rel != "" {
+					activity += " " + rel
+				}
+			}
 		case piagent.EvMessageEnd:
 			data, err := json.Marshal(a.State().Messages)
 			data = bytes.ReplaceAll(data, []byte(backend.key), []byte("[redacted]"))

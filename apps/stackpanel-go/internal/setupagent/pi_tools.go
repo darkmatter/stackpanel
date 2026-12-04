@@ -16,6 +16,10 @@ import (
 // Shell, recursive search, hooks, and automatic resource discovery are excluded
 // from this experiment. Nix, installation and verification remain host actions.
 func piTools(root string, readOnly bool) ([]piagent.AgentTool, error) {
+	return piToolsWithCallback(root, readOnly, nil)
+}
+
+func piToolsWithCallback(root string, readOnly bool, onFile func(action, relPath string)) ([]piagent.AgentTool, error) {
 	root, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		return nil, err
@@ -44,10 +48,26 @@ func piTools(root string, readOnly bool) ([]piagent.AgentTool, error) {
 			if err != nil {
 				return piagent.AgentToolResult{}, err
 			}
+			existed := false
+			if name == "write" {
+				_, statErr := os.Stat(absolute)
+				existed = statErr == nil
+			}
 			// Pi normalizes @, tilde, file:// and Unicode spaces. Supply the
 			// already validated absolute path to avoid a second interpretation.
 			args["path"] = absolute
-			return execute(ctx, id, args, update)
+			res, err := execute(ctx, id, args, update)
+			if err == nil && writable && onFile != nil {
+				rel, relErr := filepath.Rel(root, absolute)
+				if relErr == nil {
+					action := "edited"
+					if name == "write" && !existed {
+						action = "created"
+					}
+					onFile(action, filepath.ToSlash(rel))
+				}
+			}
+			return res, err
 		}
 		tools = append(tools, tool)
 	}

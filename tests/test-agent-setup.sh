@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Exercise the real setup/doctor CLI with deterministic agent and Nix stand-ins.
+# Exercise the real setup CLI with deterministic agent and Nix stand-ins.
 # Run inside the devshell. No model credentials, network, or Nix builds required.
 set -euo pipefail
 
@@ -24,8 +24,8 @@ binary = str(Path(sys.argv[2]).resolve())
 bin_dir = work / "bin"
 bin_dir.mkdir()
 
-# Both executables log calls, but only Nix evaluation/provider transport is
-# simulated. Each develop subprocess executes the actual Go CLI and doctor.
+# Fake agent and Nix executables log calls and verify the exact CLI arguments,
+# sanitized environment, Git intent-to-add exposure, and nix develop verification.
 fake = bin_dir / "fake.py"
 fake.write_text(r'''#!/usr/bin/env python3
 import json
@@ -78,9 +78,6 @@ if tool in ("codex", "claude"):
         clean_environment()
         root = Path.cwd()
         (state / "target-root").write_text(str(root))
-        fixture_config = json.loads((state / "config.json").read_text())
-        fixture_config["projectRoot"] = str(root)
-        (state / "config.json").write_text(json.dumps(fixture_config))
         prompt = sys.stdin.read()
         phase = "formatting" if "This is a formatting retry only." in prompt else next(
             name for name in ("inspection", "setup", "repair") if "phase " + name + "." in prompt)
@@ -101,6 +98,7 @@ if tool in ("codex", "claude"):
             sys.exit(0)
         assert '"optionSchema"' in prompt and '.tooling.dev.package"' in prompt, "agent did not receive pinned app schema"
         if phase == "inspection":
+            assert "onboarding verifies only that nix develop succeeds cleanly" in prompt
             if (new_repo or state.name == "resume-inspection") and '"values":["Python"]' not in prompt:
                 if new_repo:
                     assert "Setup mode: new" in prompt
@@ -114,32 +112,26 @@ if tool in ("codex", "claude"):
                 sys.exit(1)
             if state.name.startswith("resume-") and (state / "retry").exists():
                 assert "Resuming saved onboarding" in prompt
-            expected = {
-                "version": 1, "config": [{"path": ["apps", "web"], "exists": True}],
-                "requiredChecks": []}
-            plan = {"summary": "Configure the web app", "expectations": expected}
-            if new_repo:
-                expected.update({"files": ["app.py", "test_app.py", "deps.lock"], "commands": [{
-                    "id": "app-test", "scope": "build", "dir": ".", "argv": [sys.executable, "test_app.py"]}]})
-                plan["prepare"] = [{"id": "deps", "dir": ".", "argv": [
-                    sys.executable, "-c", "open('deps.lock', 'w').write('locked\\n')"]}]
-            if state.name == "prepare-repair":
-                plan["prepare"] = [{"id": "deps", "dir": ".", "argv": [sys.executable, "-c",
-                    "import os, sys\nmarker = os.environ['AGENT_SETUP_TEST_STATE'] + '/prepare-attempted'\n"
-                    "if not os.path.exists(marker):\n    open(marker, 'w').close()\n    sys.exit('fixture registry error')"]}]
+            # New and existing repositories both omit expectations.files, expectations.commands, and prepare.
+            plan = {
+                "summary": "Configure the web app",
+                "expectations": {
+                    "version": 1,
+                    "config": [{"path": ["apps", "web"], "exists": True}],
+                    "requiredChecks": [],
+                },
+            }
             emit_message({"status": "plan", "plan": plan})
         else:
             assert "Do not invoke stack setup, nix, direnv" in prompt
             assert "Do not create or edit flake.lock yourself" in prompt
+            assert "locks the flake, and verifies with nix develop" in prompt
             assert (root / "flake.nix").is_file(), "host did not scaffold before the sandboxed agent"
             assert (root / ".stack/config.nix").is_file(), "host did not write template configuration"
             if new_repo:
                 assert not (root / "flake.lock").exists(), "locking must wait for the app's input edits"
                 (root / "app.py").write_text('from helpers import greet\n')
                 (root / "helpers.py").write_text('def greet(name):\n    return "Hello, " + name\n')
-                assert not (root / "deps.lock").exists(), "lockfiles belong to host preparation"
-                (root / "test_app.py").write_text('from app import greet\nassert greet("world") == "Hello, world"\n'
-                                                  'assert open("deps.lock").read() == "locked\\n"\n')
             (root / ".stack/onboarded.nix").write_text("{ onboarded = true; }\n")
             if state.name == "dirty-repository":
                 subprocess.run(["git", "-c", "user.name=Stackpanel Test", "-c", "user.email=test@example.invalid",
@@ -150,17 +142,13 @@ if tool in ("codex", "claude"):
                 subprocess.run(["git", "add", "--", "unrelated.txt"], cwd=root, check=True)
                 with (root / "unrelated.txt").open("a") as output:
                     output.write("agent unstaged edit\n")
-            if phase == "repair" and state.name in ("lock-repair", "lock-failure"):
-                assert "fixture lock error" in prompt
-            elif phase == "repair" and state.name == "prepare-repair":
-                assert "host preparation deps failed" in prompt and "fixture registry error" in prompt
-            elif phase == "repair":
-                assert "config:apps.web" in prompt, "repair did not receive doctor failure"
-                # Try to weaken the external file. The orchestrator must replace
-                # it from the original in-memory contract before the next doctor.
-                path = Path((state / "expectations-path").read_text())
-                path.write_text(json.dumps({"version": 1, "config": [
-                    {"path": ["enable"], "equals": True}], "requiredChecks": []}))
+            if phase == "repair":
+                assert "This is the single repair attempt. Fix this nix develop / flake failure:" in prompt
+                if state.name in ("lock-repair", "lock-failure"):
+                    assert "flake locking failed" in prompt and "fixture lock error" in prompt
+                else:
+                    assert "nix develop failed" in prompt and "fixture devshell evaluation failed: missing apps.web" in prompt, \
+                        "repair did not receive nix develop failure"
             if state.name in ("resume-agent", "resume-new", "resume-tmp") and not (state / "interrupted").exists():
                 (state / "interrupted").touch()
                 emit_message({"status": "blocked", "summary": "fixture interrupted after partial output"})
@@ -168,13 +156,17 @@ if tool in ("codex", "claude"):
             if state.name.startswith("resume-") and (state / "retry").exists():
                 assert "Resuming saved onboarding" in prompt
                 if new_repo or state.name == "resume-inspection":
-                    assert '\"values\":[\"Python\"]' in prompt
-            configured = state.name in ("malformed-plan", "malformed-complete", "malformed-permanent", "claude-malformed-complete") or phase == "repair" and state.name == "malformed-repair" or new_repo or state.name in ("dirty-repository", "resume-agent", "resume-inspection", "resume-doctor", "resume-kill", "resume-complete") or phase == "repair" and state.name in ("repair-success", "lock-repair", "prepare-repair", "claude-read-denial") or state.name == "resume-contract" and phase == "repair" and (state / "retry").exists()
+                    assert '"values":["Python"]' in prompt
+            configured = (
+                state.name in ("malformed-plan", "malformed-complete", "malformed-permanent", "claude-malformed-complete")
+                or new_repo
+                or state.name in ("dirty-repository", "resume-agent", "resume-inspection", "resume-verify", "resume-kill", "resume-complete")
+                or (phase == "repair" and state.name in ("repair-success", "lock-repair", "claude-read-denial", "malformed-repair"))
+                or (phase == "repair" and state.name == "resume-repair" and (state / "retry").exists())
+            )
             (root / ".stack/config.nix").write_text(
                 "{ enable = true; " + ("apps.web = {}; " if configured else "") + "}\n")
             emit_message({"status": "complete", "summary": "Setup is complete"})
-elif tool == "write-files":
-    record({"tool": tool})
 elif args[:2] == ["flake", "metadata"]:
     clean_environment()
     record({"tool": tool, "args": args})
@@ -185,6 +177,10 @@ elif args[:2] == ["flake", "lock"]:
     assert args[:4] == ["flake", "lock", ".", "--output-lock-file"] and len(args) == 5
     output = Path(args[4])
     assert not output.is_relative_to(root), "lock output must not let Nix stage repository files"
+    index = subprocess.check_output(["git", "ls-files", "--stage", "--debug", "-z",
+                                    "--", ".stack/onboarded.nix"], cwd=root)
+    flags = int(index.split(b"\tflags: ")[-1].strip(), 16)
+    assert flags & 0x20000000, "new Nix input is not visible through intent-to-add before flake lock"
     record({"tool": tool, "args": args, "lock": True})
     marker = state / "lock-attempted"
     if state.name == "lock-failure" or (state.name == "lock-repair" and not marker.exists()):
@@ -205,36 +201,23 @@ elif args and args[0] == "eval":
         assert "--no-update-lock-file" in args and "--no-write-lock-file" in args
         assert 'builtins.getFlake "github:fixture/stackpanel/' + "a" * 40 + '"' in args[-1]
         print(json.dumps([{"name": "apps.<name>.tooling.dev.package", "type": "package", "description": "Tool binary package"}]))
-    elif any(".stackpanelConfig" in arg for arg in args):
-        assert "--no-update-lock-file" in args and "--no-write-lock-file" in args
-        config = {"enable": True, "apps": {}, "doctorList": json.loads((state / "checks.json").read_text())}
-        if "apps.web" in (root / ".stack/config.nix").read_text():
-            config["apps"]["web"] = {}
-        print(json.dumps(config))
     else:
         raise AssertionError("unexpected evaluation: " + repr(args))
-elif args and args[0] == "build":
-    assert args == ["build", "--no-link", "/nix/store/fixture-check.drv^*"]
-    record({"tool": tool, "args": args})
 elif args and args[0] == "develop":
     clean_environment()
     assert (root / "flake.lock").is_file(), "host did not lock before devshell entry"
-    if new_repo:
-        assert subprocess.check_output(["git", "ls-files", "--", "helpers.py"], cwd=root) == b"helpers.py\n", \
-            "source not listed in the plan must be visible before devshell entry"
-    (root / ".stack/gen/codegen").mkdir(parents=True, exist_ok=True)
-    (root / ".stack/gen/codegen/env-manifest.json").write_text(json.dumps({
-        "schemaVersion": 1, "dataRoot": ".stack/data", "targets": []}))
-    assert args[:5] == ["develop", ".", "--no-update-lock-file", "--no-write-lock-file", "--command"]
+    assert args == ["develop", ".", "--no-update-lock-file", "--no-write-lock-file", "--command", "true"], \
+        "expected nix develop --command true only, got: " + repr(args)
     index = subprocess.check_output(["git", "ls-files", "--stage", "--debug", "-z",
                                     "--", ".stack/onboarded.nix"], cwd=root)
     flags = int(index.split(b"\tflags: ")[-1].strip(), 16)
     assert flags & 0x20000000, "new Nix input is not visible through intent-to-add"
-    command = args[5:]
-    doctor = "--expectations" in command
-    record({"tool": tool, "args": args,
-            "stage": "doctor" if doctor else "prepare" if "stackpanel-prepare" in command else "reconcile"})
-    if doctor and state.name in ("resume-doctor", "resume-kill") and not (state / "interrupted").exists():
+    if new_repo:
+        for rel in ("app.py", "helpers.py", "flake.lock"):
+            assert subprocess.check_output(["git", "ls-files", "--", rel], cwd=root) == (rel + "\n").encode(), \
+                f"{rel} must be visible before devshell entry"
+    record({"tool": tool, "args": args, "develop": True})
+    if state.name in ("resume-verify", "resume-kill") and not (state / "interrupted").exists():
         import signal
         import time
         (state / "interrupted").touch()
@@ -242,65 +225,35 @@ elif args and args[0] == "develop":
         if state.name == "resume-kill":
             sys.exit(0)
         time.sleep(30) # the host must cancel this process group
-        raise AssertionError("host failed to cancel interrupted doctor")
-    if doctor:
-        expected_path = Path(command[command.index("--expectations") + 1])
-        assert not expected_path.is_relative_to(root)
-        expected = json.loads(expected_path.read_text())
-        previous_path = state / "expectations-path"
-        required = ["fixture-repo", "fixture-build"] if previous_path.exists() else []
-        contract = {"version": 1, "config": [
-            {"path": ["apps", "web"], "exists": True},
-            {"path": ["enable"], "equals": True}], "requiredChecks": required}
-        if new_repo:
-            contract.update({"files": ["app.py", "test_app.py", "deps.lock"], "commands": [{
-                "id": "app-test", "scope": "build", "dir": ".", "argv": [sys.executable, "test_app.py"]}]})
-            for path in contract["files"]:
-                subprocess.run(["git", "ls-files", "--error-unmatch", path], cwd=root, check=True, stdout=subprocess.DEVNULL)
-        assert expected == contract, expected
-        if previous_path.exists() and not state.name.startswith("resume-"):
-            assert previous_path.read_text() == str(expected_path)
-        previous_path.write_text(str(expected_path))
-    shell_env = dict(os.environ)
-    shell_env.update({"STACKPANEL_ROOT": str(root),
-        "STACKPANEL_STATE_DIR": str(root / ".stack/profile"),
-        "STACKPANEL_CONFIG_JSON": str(state / "config.json"),
-        "STACKPANEL_FILES_MANIFEST": str(state / "files.json"),
-        "STACKPANEL_FILES_PREFLIGHT_MANIFEST": str(state / "fileops.json")})
-    print("NOISY REPOSITORY SHELL HOOK: {this is not JSON}", flush=True)
-    result = subprocess.run(command, env=shell_env)
-    if doctor:
-        report_path = Path(command[command.index("stackpanel-doctor") + 1])
-        report = json.loads(report_path.read_text())
-        reports = sorted(state.glob("doctor-*.json"))
-        (state / ("doctor-%d.json" % (len(reports) + 1))).write_text(json.dumps(report))
-    sys.exit(result.returncode)
+        raise AssertionError("host failed to cancel interrupted nix develop")
+    if "apps.web" not in (root / ".stack/config.nix").read_text():
+        print("error: fixture devshell evaluation failed: missing apps.web in .stack/config.nix", file=sys.stderr)
+        sys.exit(1)
+    sys.exit(0)
 else:
     raise AssertionError("unexpected tool command: " + tool + " " + repr(args))
 ''')
 fake.chmod(0o755)
-for name in ("codex", "claude", "nix", "write-files"):
+for name in ("codex", "claude", "nix"):
     (bin_dir / name).symlink_to(fake.name)
 
 for name, expected_success in (("repair-success", True), ("permanent-failure", False),
                                ("dirty-repository", True), ("new-repository", True),
                                ("lock-repair", True), ("lock-failure", False),
-                               ("prepare-repair", True), ("claude-read-denial", True),
-                               ("claude-read-denial-failure", False), ("resume-agent", False),
-                               ("resume-inspection", False), ("resume-doctor", False),
-                               ("resume-new", False), ("resume-tmp", False), ("resume-contract", False),
-                               ("resume-kill", False), ("resume-user-fix", False), ("resume-complete", True), ("malformed-plan", True),
+                               ("claude-read-denial", True), ("claude-read-denial-failure", False),
+                               ("resume-agent", False), ("resume-inspection", False),
+                               ("resume-verify", False), ("resume-new", False),
+                               ("resume-tmp", False), ("resume-repair", False),
+                               ("resume-kill", False), ("resume-user-fix", False),
+                               ("resume-complete", True), ("malformed-plan", True),
                                ("malformed-complete", True), ("malformed-repair", True),
                                ("malformed-permanent", False), ("claude-malformed-complete", True)):
-    warning_only = name in ("permanent-failure", "claude-read-denial-failure", "resume-contract", "resume-user-fix")
     state = work / name
     root = state / "repo"
-    (root / ".stack/gen/codegen").mkdir(parents=True)
+    (root / ".stack").mkdir(parents=True)
     (root / "flake.nix").write_text("{ outputs = _: { existing = true; }; }\n")
     (root / "flake.lock").write_text('{"version":7,"root":"root","nodes":{"root":{}}}\n')
     (root / ".stack/config.nix").write_text("{ enable = true; }\n")
-    (root / ".stack/gen/codegen/env-manifest.json").write_text(json.dumps({
-        "schemaVersion": 1, "dataRoot": ".stack/data", "targets": []}))
     (root / "unrelated.txt").write_text("committed\n")
 
     def git(*args):
@@ -326,27 +279,6 @@ for name, expected_success in (("repair-success", True), ("permanent-failure", F
     original_flake = (root / "flake.nix").read_bytes()
     original_lock = (root / "flake.lock").read_bytes()
 
-    probe = state / "check-repo"
-    probe.write_text("#!/bin/sh\nexit 0\n")
-    probe.chmod(0o755)
-    checks = [
-        {"id": "fixture-repo", "module": "fixture", "name": "Repository probe",
-         "scope": "repo", "enabled": True, "type": "HEALTHCHECK_TYPE_SCRIPT",
-         "severity": "HEALTHCHECK_SEVERITY_CRITICAL", "scriptPath": str(probe)},
-        {"id": "fixture-build", "module": "fixture", "name": "Build probe",
-         "scope": "build", "enabled": True, "type": "HEALTHCHECK_TYPE_DERIVATION",
-         "severity": "HEALTHCHECK_SEVERITY_CRITICAL", "required": True,
-         "drvPath": "/nix/store/fixture-check.drv"},
-        {"id": "fixture-runtime", "module": "fixture", "name": "Excluded runtime",
-         "scope": "runtime", "enabled": True, "type": "HEALTHCHECK_TYPE_SCRIPT",
-         "severity": "HEALTHCHECK_SEVERITY_CRITICAL", "scriptPath": "/absent-runtime-probe"},
-    ]
-    (state / "checks.json").write_text(json.dumps(checks))
-    (state / "config.json").write_text(json.dumps({"version": 1, "projectName": name,
-        "projectRoot": str(root), "doctor": checks, "addons": []}))
-    (state / "files.json").write_text('{"version":2,"files":[]}')
-    (state / "fileops.json").write_text('{"version":1,"files":[]}')
-
     env = dict(os.environ)
     env.update({"PATH": str(bin_dir) + os.pathsep + env["PATH"],
         "AGENT_SETUP_TEST_STATE": str(state), "XDG_CONFIG_HOME": str(state / "user-config"),
@@ -369,24 +301,8 @@ for name, expected_success in (("repair-success", True), ("permanent-failure", F
     result = subprocess.run(arguments, cwd=invocation_dir, env=env,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     (state / "output.log").write_text(result.stdout + result.stderr)
-    if (result.returncode == 0) != (expected_success or warning_only):
+    if (result.returncode == 0) != expected_success:
         raise AssertionError(name + " produced unexpected status:\n" + result.stdout + result.stderr)
-    if warning_only:
-        assert "verification warnings" in result.stderr and "doctor --onboarding" in result.stderr
-        assert "Error: repository onboarding remains unverified" not in result.stderr
-        # Rerun the saved contract without an agent; checks still exit nonzero.
-        manifests = [p for p in (state / "user-config/stackpanel/setup").glob("*.json") if not p.name.startswith("tmp-")]
-        manifest_bytes = manifests[0].read_bytes()
-        doctor_env = dict(env)
-        doctor_env.update({"STACKPANEL_ROOT": str(root), "STACKPANEL_STATE_DIR": str(root / ".stack/profile"),
-            "STACKPANEL_CONFIG_JSON": str(state / "config.json"), "STACKPANEL_FILES_MANIFEST": str(state / "files.json"),
-            "STACKPANEL_FILES_PREFLIGHT_MANIFEST": str(state / "fileops.json"), "AGENT_SETUP_TEST_DISABLE_AGENT": "1"})
-        doctor = subprocess.run([binary, "doctor", "--onboarding", "--json"], cwd=root, env=doctor_env,
-                                capture_output=True, text=True, timeout=30)
-        assert doctor.returncode == 1, doctor.stdout + doctor.stderr
-        assert any(f["id"] == "config:apps.web" for f in json.loads(doctor.stdout)["findings"])
-        assert "Running check fixture-repo" in doctor.stderr
-        assert manifests[0].read_bytes() == manifest_bytes, "doctor changed saved setup state"
 
     calls = [json.loads(line) for line in (state / "calls.jsonl").read_text().splitlines()]
     if name.startswith("malformed-") or name == "claude-malformed-complete":
@@ -412,13 +328,12 @@ for name, expected_success in (("repair-success", True), ("permanent-failure", F
             "malformed-permanent": ["inspection", "formatting", "formatting", "setup"],
         }[name]
         assert phases == expected, phases
-        reports = sorted(state.glob("doctor-*.json"))
-        assert len(reports) == (2 if name == "malformed-repair" else 1)
-        report = json.loads(reports[-1].read_text())
-        assert not [finding for finding in (report.get("findings") or []) if finding["severity"] == "error"]
+        expected_verifications = 2 if name == "malformed-repair" else 1
+        assert sum(bool(call.get("lock")) for call in calls) == expected_verifications
+        assert sum(bool(call.get("develop")) for call in calls) == expected_verifications
         assert git("diff", "--cached", "--", "unrelated.txt") == staged
         assert git("diff", "--", "unrelated.txt") == unstaged
-        print("PASS: " + name + " (read-only format recovery, no repeated edits, real doctor)")
+        print("PASS: " + name + " (read-only format recovery, no repeated edits, nix develop verification)")
         continue
     if name.startswith("resume-"):
         root = Path((state / "target-root").read_text())
@@ -429,19 +344,22 @@ for name, expected_success in (("repair-success", True), ("permanent-failure", F
         saved = json.loads(manifest_path.read_text())
         assert saved["root"] == str(root)
         assert saved["stage"] == {"resume-agent": "apply", "resume-new": "apply", "resume-tmp": "apply",
-                                  "resume-inspection": "inspection", "resume-doctor": "verify", "resume-kill": "verify", "resume-contract": "repair", "resume-user-fix": "repair", "resume-complete": "complete"}[name], saved["stage"]
+                                  "resume-inspection": "inspection", "resume-verify": "verify",
+                                  "resume-kill": "verify", "resume-repair": "repair",
+                                  "resume-user-fix": "repair", "resume-complete": "complete"}[name], saved["stage"]
         if name not in ("resume-kill", "resume-complete"):
             assert "Rerun the same" in result.stderr, result.stderr
-        if name == "resume-contract":
-            assert saved["plan"]["expectations"]["requiredChecks"] == ["fixture-repo", "fixture-build"]
+        if name in ("resume-repair", "resume-user-fix"):
+            assert "repository onboarding failed after one repair attempt" in result.stderr, result.stderr
         if name in ("resume-inspection", "resume-new", "resume-tmp"):
             assert saved["request"]["answers"] == [{"id": "language", "values": ["Python"]}]
             assert len(saved["conversation"]) == 1
         initial_log = (state / "agent.jsonl").read_bytes() if name == "resume-agent" else None
         phases_before = [call["phase"] for call in calls if call["tool"] == provider]
-        if name in ("resume-contract", "resume-new", "resume-inspection"):
+        develops_before = sum(bool(call.get("develop")) for call in calls)
+        if name in ("resume-repair", "resume-new", "resume-inspection"):
             # Older manifests predate schema context. Upgrade without restarting
-            # inspection, repeating answers or replacing the accepted contract.
+            # inspection, repeating answers or replacing the accepted plan.
             brief = json.loads(saved["request"]["context"])
             del brief["optionSchema"]
             saved["request"]["context"] = json.dumps(brief)
@@ -450,12 +368,12 @@ for name, expected_success in (("repair-success", True), ("permanent-failure", F
             # Older versions recorded Git guards, including violations that blocked resume.
             saved["git"] = saved["gitViolation"] = {"root": str(root), "head": "0" * 40, "index": {}}
             manifest_path.write_text(json.dumps(saved))
-        if name in ("resume-doctor", "resume-kill"):
+        if name in ("resume-verify", "resume-kill"):
             assert_intent_to_add(".stack/onboarded.nix")
         (state / "retry").touch()
         if name == "resume-user-fix":
             (root / ".stack/config.nix").write_text("{ enable = true; apps.web = {}; }\n")
-        if name in ("resume-doctor", "resume-kill", "resume-user-fix", "resume-complete"):
+        if name in ("resume-verify", "resume-kill", "resume-user-fix", "resume-complete"):
             env["AGENT_SETUP_TEST_DISABLE_AGENT"] = "1"
         # Omitted configuration flags inherit the original selection.
         retry_args = [arg for arg in arguments if arg != "github:fixture/stackpanel" and arg != "--flake"]
@@ -463,6 +381,7 @@ for name, expected_success in (("repair-success", True), ("permanent-failure", F
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=30)
         assert retry.returncode == 0, name + " retry failed:\n" + retry.stdout + retry.stderr
         assert "Resuming " in retry.stderr
+        assert "Repository · nix develop succeeded" in retry.stderr
         if name == "resume-agent":
             assert (state / "agent.jsonl").read_bytes() == initial_log
             assert len(list(state.glob("agent.jsonl.resume-*.jsonl"))) == 1
@@ -470,19 +389,25 @@ for name, expected_success in (("repair-success", True), ("permanent-failure", F
         assert completed["stage"] == "complete", completed["stage"]
         assert completed["root"] == str(root)
         assert not completed.get("lastError")
+        assert not completed.get("verificationFailure")
         assert "git" not in completed and "gitViolation" not in completed
         calls = [json.loads(line) for line in (state / "calls.jsonl").read_text().splitlines()]
         phases = [call["phase"] for call in calls if call["tool"] == provider]
-        if name in ("resume-doctor", "resume-kill", "resume-user-fix", "resume-complete"):
+        develops_after = sum(bool(call.get("develop")) for call in calls)
+        if name in ("resume-verify", "resume-kill", "resume-user-fix", "resume-complete"):
             assert phases == phases_before, "agent ran again after completing generation"
-        elif name == "resume-contract":
+            assert develops_after == develops_before + 1
+        elif name == "resume-repair":
             assert phases == phases_before + ["repair"], phases
+            assert develops_after == develops_before + 2
             assert completed["plan"]["expectations"] == saved["plan"]["expectations"]
         elif name == "resume-inspection":
             assert phases == phases_before + ["inspection", "setup"], phases
             assert len(completed["conversation"]) == 1, "answered question was repeated"
+            assert develops_after == develops_before + 1
         else:
             assert phases == phases_before + ["setup"], phases
+            assert develops_after == develops_before + 1
         if name == "resume-tmp":
             assert retry.stdout.strip() == str(root), retry.stdout
             shutil.rmtree(root)
@@ -491,7 +416,7 @@ for name, expected_success in (("repair-success", True), ("permanent-failure", F
             assert git("diff", "--", "unrelated.txt") == unstaged
         if name == "resume-complete":
             # A Pi-backed session can verify current files without provider
-            # credentials, just like the CLI backends. Doctor never calls Pi.
+            # credentials, just like the CLI backends. Verification never calls Pi.
             completed["agent"] = "pi"
             completed["options"]["agentModel"] = "openai/gpt-5"
             completed["pi"] = {"model": "openai/gpt-5"}
@@ -502,32 +427,29 @@ for name, expected_success in (("repair-success", True), ("permanent-failure", F
             pi_retry = subprocess.run(pi_args, cwd=invocation_dir, env=pi_env,
                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=30)
             assert pi_retry.returncode == 0, pi_retry.stdout + pi_retry.stderr
-            print("PASS: pi-verification-resume (real doctor, no API key or coding agent)")
-        print("PASS: " + name + " (separate-process retry, saved choices, current-repository doctor)")
+            calls = [json.loads(line) for line in (state / "calls.jsonl").read_text().splitlines()]
+            assert sum(bool(call.get("develop")) for call in calls) == develops_after + 1
+            print("PASS: pi-verification-resume (nix develop verification, no API key or coding agent)")
+        print("PASS: " + name + " (separate-process retry, saved choices, nix develop verification)")
         continue
     if provider == "claude":
         assert "Warning: Claude read permission denied: Glob" in result.stderr
-        assert "doctor still verifies" in result.stderr
     expected_locks = 1 if name in ("dirty-repository", "new-repository") else 2
     assert sum(bool(call.get("lock")) for call in calls) == expected_locks
     assert_intent_to_add(".stack/onboarded.nix")
     if name == "new-repository":
-        for path in ("app.py", "test_app.py", "deps.lock"):
+        for path in ("app.py", "helpers.py", "flake.lock"):
             assert_intent_to_add(path)
         assert [call["phase"] for call in calls if call["tool"] == provider] == ["inspection", "inspection", "setup"]
-        assert [call["stage"] for call in calls if "stage" in call] == ["reconcile", "prepare", "doctor"]
-        report = json.loads((state / "doctor-1.json").read_text())
-        statuses = {entry["id"]: entry["status"] for entry in report["checkResults"]}
-        assert statuses == {"fixture-repo": "pass", "fixture-build": "pass", "file:app.py": "pass",
-                            "file:test_app.py": "pass", "file:deps.lock": "pass", "acceptance:app-test": "pass"}, statuses
-        assert "Host preparation" in result.stderr and "Preparing deps" in result.stderr
+        assert sum(bool(call.get("develop")) for call in calls) == 1
+        assert "Repository · nix develop succeeded" in result.stderr
         assert "turn.completed" not in result.stderr and "item.completed" not in result.stderr
-        print("PASS: new-repository (question round, empty target, host preparation, source visibility and real acceptance command)")
+        print("PASS: new-repository (question round, empty target, no file/command expectations, nix develop verification)")
         continue
     assert (root / ".stack/onboarded.nix").is_file()
     if name == "dirty-repository":
         assert [call["phase"] for call in calls if call["tool"] == provider] == ["inspection", "setup"]
-        assert [call["stage"] for call in calls if "stage" in call] == ["reconcile", "doctor"]
+        assert sum(bool(call.get("develop")) for call in calls) == 1
         assert git("rev-parse", "HEAD^") == original_head
         assert git("show", ":unrelated.txt") == b"staged change\nunstaged change\nagent staged edit\n"
         assert (root / "unrelated.txt").read_text() == "staged change\nunstaged change\nagent staged edit\nagent unstaged edit\n"
@@ -536,41 +458,34 @@ for name, expected_success in (("repair-success", True), ("permanent-failure", F
     assert git("diff", "--cached", "--", "unrelated.txt") == staged
     if name == "lock-failure":
         assert [call["phase"] for call in calls if call["tool"] == provider] == ["inspection", "setup", "repair"]
-        assert not any("stage" in call for call in calls), "devshell entered despite failed locking"
+        assert sum(bool(call.get("develop")) for call in calls) == 0, "devshell entered despite failed locking"
+        assert "repository onboarding failed after one repair attempt" in result.stderr
         assert "flake locking failed" in result.stderr
         assert git("diff", "--", "unrelated.txt") == unstaged
         print("PASS: lock-failure (intent-to-add retained after nonzero exit)")
         continue
     if name == "lock-repair":
         assert [call["phase"] for call in calls if call["tool"] == provider] == ["inspection", "setup", "repair"]
-        assert [call["stage"] for call in calls if "stage" in call] == ["reconcile", "doctor"]
-        assert not (state / "doctor-2.json").exists(), "doctor ran before the lock was repaired"
-        print("PASS: lock-repair (host Nix error reached the single repair attempt)")
-        continue
-    if name == "prepare-repair":
-        assert [call["phase"] for call in calls if call["tool"] == provider] == ["inspection", "setup", "repair"]
-        assert [call["stage"] for call in calls if "stage" in call] == ["reconcile", "prepare", "reconcile", "prepare", "doctor"]
-        assert not (state / "doctor-2.json").exists(), "doctor ran before host preparation succeeded"
-        print("PASS: prepare-repair (failed host preparation reached the single repair attempt)")
+        assert sum(bool(call.get("develop")) for call in calls) == 1, "devshell entered before the lock was repaired"
+        assert "Repository · nix develop succeeded" in result.stderr
+        print("PASS: lock-repair (host Nix lock error reached the single repair attempt)")
         continue
 
     assert [call["phase"] for call in calls if call["tool"] == provider] == ["inspection", "setup", "repair"]
-    assert [call["stage"] for call in calls if "stage" in call] == ["reconcile", "doctor", "reconcile", "doctor"]
-    reports = [json.loads(path.read_text()) for path in sorted(state.glob("doctor-*.json"))]
-    assert len(reports) == 2
-    for report in reports:
-        assert set(report["reconcilers"]) >= {"codegen", "files", "fileops", "checks", "verification"}
-        statuses = {entry["id"]: entry["status"] for entry in report["checkResults"]}
-        assert statuses == {"fixture-repo": "pass", "fixture-build": "pass"}, statuses
-        assert not report.get("changes"), report
-    assert any(finding["id"] == "config:apps.web" for finding in reports[0]["findings"])
-    last_errors = [finding for finding in (reports[-1].get("findings") or []) if finding["severity"] == "error"]
-    assert bool(last_errors) != expected_success, last_errors
+    assert sum(bool(call.get("develop")) for call in calls) == 2
+    if expected_success:
+        assert "Repository · nix develop succeeded" in result.stderr
+    else:
+        assert "repository onboarding failed after one repair attempt" in result.stderr
+        assert "nix develop failed" in result.stderr
+        assert "fixture devshell evaluation failed: missing apps.web" in result.stderr
+        manifests = [p for p in (state / "user-config/stackpanel/setup").glob("*.json") if not p.name.startswith("tmp-")]
+        saved = json.loads(manifests[0].read_text())
+        assert saved["stage"] == "repair"
+        assert "nix develop failed" in saved["verificationFailure"]
     assert git("diff", "--cached", "--", "unrelated.txt") == staged
     assert git("diff", "--", "unrelated.txt") == unstaged
     assert (root / "flake.nix").read_bytes() == original_flake
     assert (root / "flake.lock").read_bytes() == original_lock
-    assert (root / ".stack/gen/codegen/modules.json").is_file()
-    assert (root / "packages/gen/env/src/runtime/generated-payloads/registry.ts").is_file()
-    print("PASS: " + name + " (real doctor, fixed expectations, existing Git changes preserved)")
+    print("PASS: " + name + " (nix develop verification, single repair loop, existing Git changes preserved)")
 PY

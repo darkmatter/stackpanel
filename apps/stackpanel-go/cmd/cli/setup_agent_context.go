@@ -13,7 +13,10 @@ import (
 	"github.com/darkmatter/stackpanel/stackpanel-go/internal/setupagent"
 )
 
+const setupOptionSchemaVersion = 2
+
 type setupOptionSchema struct {
+	Version  int           `json:"version,omitempty"`
 	FlakeRef string        `json:"flakeRef"`
 	Options  []setupOption `json:"options"`
 }
@@ -36,7 +39,7 @@ func ensureSetupOptionContext(ctx context.Context, request *setupagent.SetupRequ
 		return fmt.Errorf("setup context requires a pinned framework reference")
 	}
 	var schema setupOptionSchema
-	if json.Unmarshal(brief["optionSchema"], &schema) == nil && schema.FlakeRef == request.InspectionRef && len(schema.Options) > 0 {
+	if json.Unmarshal(brief["optionSchema"], &schema) == nil && schema.Version == setupOptionSchemaVersion && schema.FlakeRef == request.InspectionRef && len(schema.Options) > 0 {
 		return nil
 	}
 	arch := runtime.GOARCH
@@ -63,7 +66,7 @@ func ensureSetupOptionContext(ctx context.Context, request *setupagent.SetupRequ
 	if err != nil {
 		return fmt.Errorf("load pinned Stackpanel option schema: %w\n%s", err, stderr.String())
 	}
-	schema = setupOptionSchema{FlakeRef: request.InspectionRef}
+	schema = setupOptionSchema{Version: setupOptionSchemaVersion, FlakeRef: request.InspectionRef}
 	if err := json.Unmarshal(data, &schema.Options); err != nil {
 		return fmt.Errorf("read Stackpanel option schema: %w", err)
 	}
@@ -90,7 +93,7 @@ let
   pkgs = import flake.inputs.nixpkgs { system = %s; };
   inherit (pkgs) lib;
   options = flake.lib.getOptions { inherit pkgs; };
-  roots = [ "enable" "name" "github" "project" "apps" "bun" "go"
+  roots = [ "enable" "name" "github" "project" "apps" "bun" "go" "turbo" "tasks" "infra"
     "modules" "devshell" "ide" "gitignore" "ports" "env" "envs"
     "cli" "direnv" "services" "process-compose" "caddy" "checks" "doctor" ];
   selected = o: !(o.internal or false) && !(o.readOnly or false)

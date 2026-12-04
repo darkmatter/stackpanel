@@ -72,8 +72,8 @@ nix run .#stackpanel-go -- setup --experimental-agent=pi \
 stack setup --experimental-agent=pi --agent-model=anthropic/claude-sonnet-4-5
 ```
 
-Pi reuses the same questions, plan review, deterministic doctor, and Studio
-connection flow. Its conversation and tool results are checkpointed into the
+Pi reuses the same questions, plan review, deterministic `nix develop` verification,
+and Studio connection flow. Its conversation and tool results are checkpointed into the
 private setup manifest; rerun the same command to resume. `--restart` discards
 the conversation and reviews a fresh plan. The current setup instructions are
 supplied as a system prompt instead of repeated in each saved user message.
@@ -82,7 +82,7 @@ This experiment exposes Pi's `read`, `ls`, `write`, and `edit` tools, with check
 for paths outside the repository, symlinks, private state, and protected user
 files. It does not expose shell tools or load Pi hooks, skills, or parent
 configuration automatically. These checks are application policy, not an OS
-sandbox. Stackpanel runs Nix and doctor on the host.
+sandbox. Stackpanel runs Nix on the host.
 
 The Go port currently requires Go 1.26 and does not implement Codex subscription
 transport or OAuth login. This backend reads `OPENAI_API_KEY` or
@@ -94,7 +94,7 @@ to an installed CLI. Plain `auto` retains CLI discovery; `auto` with
 ### Installed CLI backends
 
 `--experimental-agent` delegates repository inspection and configuration to an
-installed coding agent, then verifies the result with `stack doctor`.
+installed coding agent, then locks the flake and verifies the result with `nix develop`.
 Codex and Claude Code are supported when their installed versions expose the
 required automation and permission controls. OpenCode is discovered but currently
 reported as unsupported. Agent discovery does not establish authentication;
@@ -115,7 +115,7 @@ to its previous contents, followed by the outcome and any warnings.
 
 The wizard asks questions when choices are unresolved and lets you apply, revise,
 or cancel a concrete plan. Question rounds preserve
-previous answers and do not consume the single doctor repair attempt. `--yes`
+previous answers and do not consume the single verification repair attempt. `--yes`
 and noninteractive runs use declared defaults; a required question without a
 default stops with an actionable error. Full provider event logs are available
 through `--agent-log /path/to/new-log.jsonl` (created privately, never overwritten).
@@ -123,24 +123,24 @@ On resume, an existing log is preserved and a new sibling `.resume-*.jsonl` log 
 
 If a completed agent response contains malformed JSON, setup saves that reply and
 requests one read-only formatting correction. This does not repeat repository edits
-or consume the doctor repair attempt. The corrected response must pass the same
-validation; a proposed plan still requires review and doctor still verifies setup.
+or consume the verification repair attempt. The corrected response must pass the same
+validation; a proposed plan still requires review and `nix develop` still verifies setup.
 Provider failures, permission denials, and semantic validation errors are not treated
 as formatting errors. If correction fails, rerunning setup retries the saved reply.
 
 The agent first inspects the repository without writing and returns a concrete
-plan with configuration expectations. After acceptance, Stackpanel writes missing
-scaffold files from the already-fetched template. The sandboxed agent then edits
-the repository's flake, apps and commands. Stackpanel creates or updates
-`flake.lock` on the host, where the Nix daemon is accessible. The agent does not
-run Nix, enter a devshell, or invoke scaffolding itself. Setup keeps expectations fixed
-through the rest of the run. Explicit addon selections become configuration
-assertions too; in this experiment `--without` requires the addon's enable switch
-to be false. Unknown addons and choices are rejected. Git framework sources are
-pinned. Dirty local framework checkouts are rejected: omit `--flake` or select a
-committed revision with `git+file:///absolute/path?rev=<commit>`. This avoids
-copying ignored local state into the Nix store through directory inputs.
-The resulting repository must contain `flake.lock`.
+plan. After acceptance, Stackpanel writes missing scaffold files from the
+already-fetched template. The sandboxed agent then edits the repository's flake,
+apps, and configuration. Stackpanel creates or updates `flake.lock` on the host,
+where the Nix daemon is accessible. The agent does not run Nix, enter a devshell,
+or invoke scaffolding itself. Explicit addon selections are validated against
+framework metadata and frozen in the plan; in this experiment `--without` requires
+the addon's enable switch to be false, and unknown addons and choices are rejected.
+Git framework sources are pinned. Dirty local framework checkouts are rejected:
+omit `--flake` or select a committed revision with
+`git+file:///absolute/path?rev=<commit>`. This avoids copying ignored local state
+into the Nix store through directory inputs. The resulting repository must contain
+`flake.lock`.
 
 The host supplies repository-onboarding option names, types, and descriptions
 from the pinned framework's `lib.getOptions`, including Nix-only app tooling and
@@ -149,39 +149,33 @@ independently of the target repository, so a broken configuration can still be
 repaired. Older saved sessions gain this schema before the next agent invocation;
 their answers, accepted plan, template, and framework revision are retained.
 
-A plan can list host preparation commands, such as `bun install`, for the
-dependencies and lockfiles a sandboxed agent cannot produce. The plan review shows
-them, and accepting the plan approves them. Stackpanel runs them unchanged in the
-repository devshell, with network access, after reconciliation and before every
-doctor run. Unignored lockfiles they create become visible to Git-backed Nix
-before the next devshell entry or build. Doctor itself never installs anything, so
-`doctor --onboarding` does not run them.
+Stackpanel then verifies the repository on the host in four steps:
 
-Stackpanel then enters a fresh Nix shell, reconciles generated files, runs the
-plan's host preparation, and runs:
+1. Mark untracked, unignored non-generated files with `git add -N` so Git-backed Nix can see them.
+2. Lock flake inputs with `nix flake lock . --output-lock-file <temp>` and write `flake.lock`.
+3. Mark any newly written files (including `flake.lock`) with `git add -N`.
+4. Verify that the devshell evaluates and enters cleanly:
 
 ```bash
-stack doctor --strict --scope repo,build --build --expectations /path/to/expectations.json --json
+nix develop . --no-update-lock-file --no-write-lock-file --command true
 ```
 
-Only doctor determines success. Failed input locking, reconciliation, host preparation, or verification is sent
-back for one repair attempt, followed by another fresh reconciliation and doctor
-run. Checks observed on the first doctor run are also required during repair, so
-removing a failing check cannot make repair pass. Unavailable required permissions,
-authentication failures, and agent execution failures stop the run. Claude uses native read/edit tools; shell commands run on the host.
-A successful Claude reply can contain denied optional reads. These are displayed
-as warnings and do not grant access; doctor still decides whether the agreed
-outputs pass. Denied edits, commands, and unknown tools still stop setup with the
-denied tool named in the error. Each agent or shell stage has a 15-minute deadline,
-and interruption cancels its subprocesses.
+Setup verification does not run repository reconciliation, host preparation
+commands, `stack doctor`, or project build/test commands—only `nix flake lock` and
+`nix develop` determine repository verification success. If locking or `nix develop`
+fails, the error is sent back to the agent for one repair attempt, followed by a
+second lock and `nix develop` check. If verification still fails after that repair
+attempt, setup exits nonzero, preserves the repository files and saved session,
+and prints the command to resume. Runtime and Studio setup remain pending until
+repository verification passes.
 
-If the second doctor report still has findings, setup exits `0` with a warning
-and leaves the session unverified and resumable. It preserves the files and
-choices and prints an exact command to rerun `doctor --onboarding` in a fresh
-devshell using the current CLI. Doctor executes the saved acceptance checks
-without an agent and still exits `1` when they fail. Runtime and Studio setup
-remain pending until repository verification passes. Invalid doctor reports,
-failed Nix execution, and agent errors still stop setup with a nonzero exit.
+Unavailable required permissions, authentication failures, and agent execution
+failures stop the run. Claude uses native read/edit tools; Nix runs on the host.
+A successful Claude reply can contain denied optional reads. These are displayed
+as warnings and do not grant access; `nix develop` still decides whether the
+repository succeeds. Denied edits, commands, and unknown tools still stop setup
+with the denied tool named in the error. Each agent or shell stage has a 15-minute
+deadline, and interruption cancels its subprocesses.
 
 `--dry-run` and `--json` retain the ordinary read-only setup report and never
 launch an agent. Agent onboarding cannot be combined with `--only`, `--skip`, or
@@ -192,7 +186,7 @@ Setup does not require a clean Git working tree. The agent can edit files with
 existing changes, and changes to HEAD, the index, or working-tree files do not by
 themselves block verification. Setup does not revert those changes.
 
-Before the first devshell entry or build, Stackpanel marks untracked, unignored
+Before locking and devshell entry, Stackpanel marks untracked, unignored
 files in the target with `git add -N`, excluding Stackpanel-generated and runtime
 paths. This makes the files visible to Git-backed Nix without staging their contents. Once added,
 these entries remain after success, failure, or interruption. Review both your
@@ -209,9 +203,9 @@ that same directory once it contains files. The wizard asks what you want to bui
 Stackpanel templates for the environment, and generates the application starter.
 New flake plans follow the framework's pinned Nix inputs unless other versions
 were requested, keeping the framework and its dependencies compatible.
-The reviewed plan includes required files and build/test commands. Doctor checks
-those exact paths and argument arrays in the target devshell; repair cannot
-replace them. `--new` cannot be combined with `--tmp`, `--json`, or `--dry-run`.
+New repositories do not require file or build/test command expectations in the
+plan; onboarding verifies the repository by locking the flake and running
+`nix develop`. `--new` cannot be combined with `--tmp`, `--json`, or `--dry-run`.
 
 ### Resume an interrupted setup
 
@@ -239,11 +233,12 @@ setup does not prevent the next `--tmp` run from creating a new repository.
 Saved answers are not asked again, and an accepted plan is not reviewed again.
 If the agent was interrupted, it receives the choices and plan and inspects the
 current files to continue. If it finished generating files, setup resumes host
-verification without invoking the coding agent. Locking, reconciliation, and
-doctor run again against the current repository; saved completion markers never
-count as verification. A failed verification allows at most one repair per
-invocation, preserving the accepted expectations and previously observed checks
-across retries. A valid Studio handoff is reused, with live readiness checked again.
+verification without invoking the coding agent. Flake locking and `nix develop`
+run again against the current repository; saved completion markers never count as
+verification. Resuming after a failed repair re-checks the current repository
+first, so manual fixes succeed without invoking the coding agent; if verification
+still fails, setup allows at most one repair per invocation. A valid Studio
+handoff is reused, with live readiness checked again.
 
 Changes to files, staging, or HEAD between runs do not block resume. Resumed
 onboarding can edit the current files, including changes made since the last run.
@@ -279,9 +274,6 @@ be updated with that feature before it can acknowledge readiness.
 `--no-runtime` performs repository verification only, suitable for CI. Neither
 option reports browser readiness. Runtime setup does not invoke the coding agent
 again or let it decide whether verification passed.
-
-Claude Code must already permit the necessary setup shell commands; permission
-denials stop the experiment with the provider's diagnostic.
 
 ## Flags
 

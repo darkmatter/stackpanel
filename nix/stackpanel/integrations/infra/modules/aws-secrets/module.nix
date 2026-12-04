@@ -56,10 +56,9 @@ in
   options.stackpanel.infra.aws.secrets = {
     enable = lib.mkOption {
       type = lib.types.bool;
-      default = true;
+      default = false;
       description = ''
         Enable AWS secrets infrastructure (OIDC + IAM + KMS).
-        Enabled by default — set to false to explicitly disable.
       '';
       example = true;
     };

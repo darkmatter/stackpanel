@@ -9,6 +9,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/muesli/termenv"
 )
 
 func setupUpdate(m setupModel, messages ...tea.Msg) setupModel {
@@ -102,25 +103,87 @@ func TestSetupCentersOpenSidedColumn(t *testing.T) {
 
 func TestSetupPanelKeepsDefaultHeight(t *testing.T) {
 	panelHeight := func(m setupModel) int {
+		lines := strings.Split(ansi.Strip(m.View()), "\n")
 		var rules []int
-		for i, line := range strings.Split(ansi.Strip(m.View()), "\n") {
+		headerEnd := -1
+		for i, line := range lines {
+			if strings.Contains(line, "Discover") {
+				headerEnd = i
+			}
 			if strings.Contains(line, "─") {
 				rules = append(rules, i)
 			}
 		}
-		if len(rules) != 2 {
-			t.Fatalf("expected one rule above and one below the panel, found %d", len(rules))
+		if len(rules) != 1 {
+			t.Fatalf("expected only a bottom horizontal rule (no top rule), found %d", len(rules))
 		}
-		return rules[1] - rules[0] - 1
+		if headerEnd < 0 || rules[0] <= headerEnd {
+			t.Fatalf("bottom rule at %d is not below header at %d", rules[0], headerEnd)
+		}
+		return rules[0] - headerEnd - 1
 	}
 	working := setupUpdate(newSetupModel(), tea.WindowSizeMsg{Width: 120, Height: 50}, setupProgress("Preparing files"))
 	asking := setupUpdate(working, setupQuestion{prompt: "Which agent?", kind: "single", options: []string{"codex", "claude"}, answer: make(chan setupAnswer, 1)})
 	if w, a := panelHeight(working), panelHeight(asking); w != 30 || a != 30 {
 		t.Fatalf("panel does not keep its default height: %d lines working, %d asking", w, a)
 	}
+	if setupPanelStyle.GetVerticalPadding() < 4 || setupPanelStyle.GetHorizontalPadding() < 8 {
+		t.Fatalf("expected generous panel padding, got vertical=%d horizontal=%d", setupPanelStyle.GetVerticalPadding(), setupPanelStyle.GetHorizontalPadding())
+	}
 	done := setupUpdate(working, setupFinished{text: "Repository verified."})
 	if h := lipgloss.Height(done.transcript()); h > 10 {
 		t.Fatalf("summary left in scrollback is padded to %d lines", h)
+	}
+}
+
+func TestSetupFileChangesVisibleWithoutDetailsWithIconsAndColor(t *testing.T) {
+	prevProfile := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	defer lipgloss.SetColorProfile(prevProfile)
+
+	m := setupUpdate(
+		newSetupModel(),
+		tea.WindowSizeMsg{Width: 100, Height: 30},
+		setupStage{SetupApply, "Applying files…"},
+		setupFileChange{action: SetupFileCreated, path: "flake.nix"},
+		setupFileChange{action: SetupFileAdded, path: "apps/web/package.json"},
+		setupFileChange{action: SetupFileEdited, path: ".stack/config.nix"},
+		setupFileChange{action: SetupFileDeleted, path: "legacy/old.nix"},
+	)
+	if m.details {
+		t.Fatal("details should remain off by default")
+	}
+	raw := m.View()
+	if !strings.Contains(raw, "\x1b[") {
+		t.Fatal("file log lines should be rendered with ANSI colors")
+	}
+	plain := ansi.Strip(raw)
+	for _, want := range []string{
+		"✚", "created", "flake.nix",
+		"⊕", "added", "apps/web/package.json",
+		"✎", "edited", ".stack/config.nix",
+		SymbolError, "deleted", "legacy/old.nix",
+	} {
+		if !strings.Contains(plain, want) {
+			t.Fatalf("view without Ctrl+D is missing %q:\n%s", want, plain)
+		}
+	}
+	if !strings.Contains(plain, "PgUp/PgDn scroll") {
+		t.Fatalf("help should advertise scrolling when file logs are present:\n%s", plain)
+	}
+
+	// Verify auto-follow keeps the latest file changes visible as the log grows.
+	for i := 0; i < 30; i++ {
+		m = setupUpdate(m, setupFileChange{action: SetupFileCreated, path: "dir/file-" + string(rune('a'+i%26)) + ".nix"})
+	}
+	m = setupUpdate(m, setupFileChange{action: SetupFileEdited, path: "final/latest.nix"})
+	if !strings.Contains(ansi.Strip(m.View()), "final/latest.nix") {
+		t.Fatalf("latest file change was not auto-scrolled into view:\n%s", ansi.Strip(m.View()))
+	}
+	// Fits cleanly even on narrow terminals with long paths.
+	m = setupUpdate(m, tea.WindowSizeMsg{Width: 42, Height: 24}, setupFileChange{action: SetupFileCreated, path: "apps/web/src/components/settings/database-panel.tsx"})
+	if w, h := lipgloss.Size(m.View()); w > 42 || h > 24 {
+		t.Fatalf("file log view overflows 42x24 terminal: %dx%d", w, h)
 	}
 }
 
@@ -166,9 +229,10 @@ func TestSetupPlainOutputAndControlSequences(t *testing.T) {
 	ui := NewSetupUI(context.Background(), false, &out)
 	defer ui.Close()
 	ui.Stage(SetupApply, "Creating \x1b[31mfiles\x1b[0m")
+	ui.FileChange(SetupFileCreated, "flake.nix")
 	ui.Activity("\x1b]52;c;payload\aSafe\x00")
 	ui.ShowResult("Verified")
-	if out.String() != "Creating files\nSafe\nVerified\n" {
+	if out.String() != "Creating files\ncreated flake.nix\nSafe\nVerified\n" {
 		t.Fatalf("redirected output contains styling or controls: %q", out.String())
 	}
 	if _, err := ui.Ask("Required", "text", nil, nil, true); err == nil {

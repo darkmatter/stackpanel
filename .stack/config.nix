@@ -123,6 +123,10 @@
     enable = true;
   };
 
+  codegen.config.enable = true;
+
+  feature-flags.enable = true;
+
   # ---------------------------------------------------------------------------
   # Containers
   # ---------------------------------------------------------------------------
@@ -457,6 +461,7 @@
   };
 
   infra = {
+    aws.secrets.enable = true;
     aws-ec2-app = {
       apps = {
         docs = {

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -51,8 +52,10 @@ type RunRequest struct {
 
 // Event is provider-independent progress. Provider JSON stays in the debug log.
 type Event struct {
-	Kind string
-	Text string
+	Kind   string
+	Text   string
+	Action string // For Kind == "file": "added", "created", "edited", "deleted"
+	Path   string // For Kind == "file": repository-relative file path
 }
 
 type RunResult struct {
@@ -187,7 +190,7 @@ func Run(ctx context.Context, agent Agent, req RunRequest) (RunResult, error) {
 	// Stdout and stderr frequently share a terminal or a caller's buffer.
 	// os/exec copies them concurrently because stdout also parses events.
 	var streamMu sync.Mutex
-	events := &eventWriter{provider: agent.ID, out: &lockedWriter{mu: &streamMu, out: req.Stdout}, onEvent: req.OnEvent}
+	events := &eventWriter{provider: agent.ID, dir: req.Dir, out: &lockedWriter{mu: &streamMu, out: req.Stdout}, onEvent: req.OnEvent}
 	cmd.Stdout = events
 	stderr := &limitedBuffer{}
 	cmd.Stderr = io.MultiWriter(&lockedWriter{mu: &streamMu, out: req.Stderr}, stderr)
@@ -278,6 +281,7 @@ func (b *limitedBuffer) Write(p []byte) (int, error) {
 // error survive, so a verbose long-running agent cannot exhaust memory.
 type eventWriter struct {
 	provider  string
+	dir       string
 	out       io.Writer
 	pending   []byte
 	message   string
@@ -334,6 +338,11 @@ func (w *eventWriter) consume(line []byte) {
 			Type    string `json:"type"`
 			Text    string `json:"text"`
 			Command string `json:"command"`
+			Status  string `json:"status"`
+			Changes []struct {
+				Path string `json:"path"`
+				Kind string `json:"kind"`
+			} `json:"changes"`
 		} `json:"item"`
 	}
 	if err := json.Unmarshal(line, &event); err != nil {
@@ -348,17 +357,57 @@ func (w *eventWriter) consume(line []byte) {
 		if event.Item.Type == "command_execution" && event.Type == "item.started" {
 			w.onEvent(Event{Kind: "tool", Text: event.Item.Command})
 		}
+		if event.Item.Type == "file_change" && event.Type == "item.completed" && event.Item.Status != "failed" {
+			for _, change := range event.Item.Changes {
+				rel, _ := relativeRepoPath(w.dir, change.Path)
+				if rel == "" {
+					continue
+				}
+				action := normalizeFileAction(change.Kind)
+				w.onEvent(Event{Kind: "file", Action: action, Path: rel, Text: action + " " + rel})
+			}
+		}
 		if event.Type == "assistant" {
 			var msg struct {
 				Content []struct {
-					Type string `json:"type"`
-					Name string `json:"name"`
+					Type  string          `json:"type"`
+					Name  string          `json:"name"`
+					Input json.RawMessage `json:"input"`
 				} `json:"content"`
 			}
 			if json.Unmarshal(event.Message, &msg) == nil {
 				for _, part := range msg.Content {
-					if part.Type == "tool_use" {
-						w.onEvent(Event{Kind: "tool", Text: part.Name})
+					if part.Type != "tool_use" {
+						continue
+					}
+					var input struct {
+						FilePath string `json:"file_path"`
+						Path     string `json:"path"`
+					}
+					_ = json.Unmarshal(part.Input, &input)
+					rawPath := input.FilePath
+					if rawPath == "" {
+						rawPath = input.Path
+					}
+					rel, abs := relativeRepoPath(w.dir, rawPath)
+					toolText := part.Name
+					if rel != "" {
+						toolText += " " + rel
+					}
+					w.onEvent(Event{Kind: "tool", Text: toolText})
+					if rel != "" {
+						switch part.Name {
+						case "Write":
+							action := "edited"
+							if abs != "" {
+								if _, err := os.Stat(abs); errors.Is(err, os.ErrNotExist) {
+									action = "created"
+								}
+							}
+							w.onEvent(Event{Kind: "file", Action: action, Path: rel, Text: action + " " + rel})
+						case "Edit", "MultiEdit", "NotebookEdit":
+							w.onEvent(Event{Kind: "file", Action: "edited", Path: rel, Text: "edited " + rel})
+						}
 					}
 				}
 			}
@@ -432,4 +481,47 @@ func (w *eventWriter) claudePermissionDenials(denials []json.RawMessage) error {
 		}
 	}
 	return nil
+}
+
+func relativeRepoPath(root, raw string) (string, string) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", ""
+	}
+	abs := raw
+	if !filepath.IsAbs(abs) && root != "" {
+		abs = filepath.Join(root, abs)
+	}
+	abs = filepath.Clean(abs)
+	if root == "" {
+		return filepath.ToSlash(filepath.Clean(raw)), abs
+	}
+	cleanRoot := filepath.Clean(root)
+	if rel, err := filepath.Rel(cleanRoot, abs); err == nil && filepath.IsLocal(rel) {
+		return filepath.ToSlash(rel), abs
+	}
+	if realRoot, err := filepath.EvalSymlinks(cleanRoot); err == nil {
+		if rel, err := filepath.Rel(realRoot, abs); err == nil && filepath.IsLocal(rel) {
+			return filepath.ToSlash(rel), abs
+		}
+		if realAbs, err := filepath.EvalSymlinks(abs); err == nil {
+			if rel, err := filepath.Rel(realRoot, realAbs); err == nil && filepath.IsLocal(rel) {
+				return filepath.ToSlash(rel), abs
+			}
+		}
+	}
+	return filepath.ToSlash(filepath.Clean(raw)), abs
+}
+
+func normalizeFileAction(kind string) string {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "add", "added":
+		return "added"
+	case "create", "created":
+		return "created"
+	case "delete", "deleted", "remove", "removed":
+		return "deleted"
+	default:
+		return "edited"
+	}
 }

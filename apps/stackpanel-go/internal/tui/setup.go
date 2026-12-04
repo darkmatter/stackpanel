@@ -38,8 +38,21 @@ const (
 
 var setupStages = []string{"Discover", "Plan", "Set up", "Doctor", "Studio"}
 
+type SetupFileAction string
+
+const (
+	SetupFileAdded   SetupFileAction = "added"
+	SetupFileCreated SetupFileAction = "created"
+	SetupFileEdited  SetupFileAction = "edited"
+	SetupFileDeleted SetupFileAction = "deleted"
+)
+
 type setupProgress string
 type setupActivity string
+type setupFileChange struct {
+	action SetupFileAction
+	path   string
+}
 type setupWarning string
 type setupDocument string
 type setupFinished struct {
@@ -71,6 +84,7 @@ type setupModel struct {
 	stage         SetupStage
 	progress      string
 	activity      []string
+	files         []setupFileChange
 	warnings      []string
 	details       bool
 	document      string
@@ -101,6 +115,7 @@ func newSetupModel() setupModel {
 func (m setupModel) Init() tea.Cmd { return m.spinner.Tick }
 func (m setupModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
+	follow := false
 	switch msg := message.(type) {
 	case setupVerified:
 		m.verified = append(m.verified, string(msg))
@@ -117,7 +132,11 @@ func (m setupModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	case setupStage:
 		m.stage, m.progress = msg.stage, msg.text
 		m.document = ""
-		m.viewport.GotoTop()
+		if len(m.files) > 0 && !m.details && msg.stage != SetupConnect {
+			follow = true
+		} else {
+			m.viewport.GotoTop()
+		}
 	case setupProgress:
 		m.progress = string(msg)
 	case setupActivity:
@@ -125,6 +144,13 @@ func (m setupModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		if len(m.activity) > 40 {
 			m.activity = m.activity[len(m.activity)-40:]
 		}
+	case setupFileChange:
+		atBottom := m.viewport.AtBottom()
+		m.files = append(m.files, msg)
+		if len(m.files) > 200 {
+			m.files = m.files[len(m.files)-200:]
+		}
+		follow = atBottom && m.document == "" && !m.details && m.stage != SetupConnect
 	case setupWarning:
 		m.warnings = append(m.warnings, string(msg))
 		m.viewport.GotoTop()
@@ -194,6 +220,9 @@ func (m setupModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	}
 	m.render() // Keep viewport dimensions/content current for the next key event.
+	if follow {
+		m.viewport.GotoBottom()
+	}
 	return m, cmd
 }
 
@@ -306,6 +335,21 @@ func (u *SetupUI) Activity(text string) {
 		u.program.Send(setupActivity(ansi.Truncate(setupDisplayText(text), 4000, "…")))
 	} else {
 		u.Progress(text)
+	}
+}
+func (u *SetupUI) FileChange(action SetupFileAction, path string) {
+	cleanPath := strings.TrimSpace(setupDisplayText(path))
+	if cleanPath == "" {
+		return
+	}
+	cleanAction := SetupFileAction(strings.TrimSpace(setupDisplayText(string(action))))
+	if cleanAction == "" {
+		cleanAction = SetupFileEdited
+	}
+	if u.program != nil {
+		u.program.Send(setupFileChange{action: cleanAction, path: cleanPath})
+	} else {
+		u.Progress(fmt.Sprintf("%s %s", cleanAction, cleanPath))
 	}
 }
 func (u *SetupUI) Ask(prompt, kind string, options, defaults []string, required bool) ([]string, error) {

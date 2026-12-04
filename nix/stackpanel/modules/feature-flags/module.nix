@@ -34,7 +34,7 @@ let
     inherit lib config;
   };
 
-  shouldGenerate = featureFlagsPackage.enabled;
+  shouldGenerate = cfg."feature-flags".enable && featureFlagsPackage.enabled;
   enabled = shouldGenerate && cfg.modules.${meta.id}.enable;
 
 in
@@ -44,6 +44,8 @@ in
   # Options
   # ==========================================================================
   options.stackpanel."feature-flags" = {
+    enable = lib.mkEnableOption "generated feature-flags TypeScript/React package (@gen/featureflags)";
+
     definitions = lib.mkOption {
       type = lib.types.nullOr (lib.types.listOf lib.types.attrs);
       default = null;

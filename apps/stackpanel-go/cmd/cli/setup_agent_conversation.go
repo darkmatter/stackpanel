@@ -36,9 +36,12 @@ func runAgentPhase(ctx context.Context, agent setupagent.Agent, request *setupag
 				return nil
 			},
 			OnEvent: func(event setupagent.Event) {
-				if event.Kind == "warning" {
+				switch event.Kind {
+				case "warning":
 					ui.Warning(event.Text)
-				} else {
+				case "file":
+					ui.FileChange(tui.SetupFileAction(event.Action), event.Path)
+				default:
 					ui.Activity(event.Text)
 				}
 			},

@@ -118,7 +118,10 @@ let
 
 in
 {
-  config = lib.mkIf (cfg.enable or false) {
+  options.stackpanel.codegen.config.enable =
+    lib.mkEnableOption "generated TypeScript config package (@gen/config)";
+
+  config = lib.mkIf ((cfg.enable or false) && cfg.codegen.config.enable) {
     stackpanel.files.entries = {
       "${packageDir}/package.json" = {
         format = "json";

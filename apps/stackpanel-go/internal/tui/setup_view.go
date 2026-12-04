@@ -9,8 +9,65 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-// Rules above and below only: open sides keep the centered column light.
-var setupPanelStyle = BoxStyle.BorderLeft(false).BorderRight(false)
+// Bottom rule only: open top and sides keep the centered column light, with generous padding.
+var setupPanelStyle = BoxStyle.BorderTop(false).BorderLeft(false).BorderRight(false).Padding(2, 4)
+
+func setupFileActionStyle(action SetupFileAction) (icon, label string, color lipgloss.Color) {
+	switch action {
+	case SetupFileCreated:
+		return "✚", "created", ColorSuccess
+	case SetupFileAdded:
+		return "⊕", "added", ColorSecondary
+	case SetupFileEdited:
+		return "✎", "edited", ColorWarning
+	case SetupFileDeleted:
+		return SymbolError, "deleted", ColorError
+	default:
+		label = string(action)
+		if label == "" {
+			label = "edited"
+		}
+		return SymbolDot, label, ColorInfo
+	}
+}
+
+func styleSetupFilePath(path string) string {
+	if slash := strings.LastIndex(path, "/"); slash >= 0 && slash < len(path)-1 {
+		dir := path[:slash+1]
+		base := path[slash+1:]
+		return TextSubtle.Render(dir) + lipgloss.NewStyle().Foreground(ColorWhite).Bold(true).Render(base)
+	}
+	return lipgloss.NewStyle().Foreground(ColorWhite).Bold(true).Render(path)
+}
+
+func renderSetupFileChange(change setupFileChange, width int) string {
+	icon, label, color := setupFileActionStyle(change.action)
+	iconStyle := lipgloss.NewStyle().Foreground(color).Bold(true)
+	actionStyle := lipgloss.NewStyle().Foreground(color)
+	prefix := iconStyle.Render(icon) + " " + actionStyle.Render(fmt.Sprintf("%-7s", label)) + "  "
+	prefixWidth := lipgloss.Width(prefix)
+	pathWidth := width - prefixWidth
+	if pathWidth <= 4 {
+		return ansi.Wrap(prefix+styleSetupFilePath(change.path), width, "")
+	}
+	if lipgloss.Width(change.path) <= pathWidth {
+		return prefix + styleSetupFilePath(change.path)
+	}
+	// Wrap long paths onto indented continuation lines, styling each line so
+	// viewport clipping preserves colors on every visible row.
+	wrapped := strings.Split(ansi.Wrap(change.path, pathWidth, ""), "\n")
+	indent := strings.Repeat(" ", prefixWidth)
+	pathStyle := lipgloss.NewStyle().Foreground(ColorWhite)
+	lines := make([]string, len(wrapped))
+	for i, part := range wrapped {
+		if i == 0 {
+			lines[i] = prefix + pathStyle.Render(part)
+		} else {
+			lines[i] = indent + pathStyle.Render(part)
+		}
+	}
+	return strings.Join(lines, "\n")
+}
 
 func (m setupModel) View() string {
 	if m.quitting {
@@ -35,8 +92,10 @@ func (m *setupModel) transcript() string {
 // render lays the wizard out as one column of equal-width lines. Place centers
 // each line on its own, so ragged lines would lose their left alignment.
 func (m *setupModel) render() string {
-	width := max(12, min(90, m.width-2))
-	inner := max(6, width-4)
+	width := max(12, min(90, m.width-4))
+	padH := setupPanelStyle.GetHorizontalPadding()
+	padV := setupPanelStyle.GetVerticalPadding()
+	inner := max(6, width-padH)
 	wrap := func(s string) string { return ansi.Wrap(s, inner, "") }
 	if m.result != "" {
 		result := TextBold.Foreground(ColorSecondary).Render("Setup complete")
@@ -134,17 +193,28 @@ func (m *setupModel) render() string {
 		}
 	}
 
-	body := m.document
-	if body == "" && m.question == nil {
-		body = "Working on your repository. Ctrl+D shows recent activity."
-		if m.stage == SetupConnect {
-			body = "Studio will confirm when it connects to your local agent."
+	var body string
+	if m.document != "" {
+		body = wrap(m.document)
+	} else if m.stage == SetupConnect {
+		body = wrap("Studio will confirm when it connects to your local agent.")
+	} else if len(m.files) > 0 {
+		lines := make([]string, len(m.files))
+		for i, change := range m.files {
+			lines[i] = renderSetupFileChange(change, inner)
 		}
+		body = strings.Join(lines, "\n")
+	} else if m.question == nil {
+		body = wrap("Working on your repository. Ctrl+D shows recent activity.")
 	}
 	if m.details && len(m.activity) > 0 {
-		body += "\n\n" + TextSubtle.Render("Recent activity") + "\n" + strings.Join(m.activity, "\n")
+		activity := TextSubtle.Render("Recent activity") + "\n" + wrap(strings.Join(m.activity, "\n"))
+		if body != "" {
+			body += "\n\n" + activity
+		} else {
+			body = activity
+		}
 	}
-	body = wrap(body)
 	if len(m.warnings) > 0 {
 		// Wrap before styling so each line carries its own color when scrolled.
 		notices := make([]string, len(m.warnings))
@@ -156,16 +226,22 @@ func (m *setupModel) render() string {
 		}
 		body = strings.Join(notices, "\n")
 	}
-	if m.document != "" || m.details || len(m.warnings) > 0 {
+	if m.document != "" || m.details || len(m.warnings) > 0 || len(m.files) > 0 {
 		help = "PgUp/PgDn scroll · " + help
 	}
 	help = ansi.Wrap(help, width, "")
-	// Lines between the rules once the header, the gap below it and the help fit.
-	room := m.height - lipgloss.Height(header) - lipgloss.Height(help) - 3
+	// Lines for the panel content (including vertical padding) once header,
+	// bottom rule, the gap below it, and help fit. Reserve outer vertical
+	// breathing room when the terminal is tall enough.
+	outerPad := 0
+	if m.height >= 26 {
+		outerPad = 2
+	}
+	room := m.height - lipgloss.Height(header) - lipgloss.Height(help) - 2 - outerPad
 	panel := status
 	if body != "" {
-		// The panel's padding, the status and the gap below it come out of that.
-		available := room - lipgloss.Height(status) - 3
+		// The panel's vertical padding, the status and the gap below it come out of room.
+		available := room - padV - lipgloss.Height(status) - 1
 		if controls != "" {
 			available -= lipgloss.Height(controls) + 1
 		}
@@ -179,5 +255,5 @@ func (m *setupModel) render() string {
 	}
 	// A default height keeps the column from resizing as content comes and goes.
 	panel = setupPanelStyle.Width(width).Height(min(30, room)).Render(panel)
-	return lipgloss.JoinVertical(lipgloss.Left, header, "", panel, TextDim.Render(help))
+	return lipgloss.JoinVertical(lipgloss.Left, header, panel, "", TextDim.Render(help))
 }

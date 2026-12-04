@@ -96,10 +96,19 @@ func TestPiConversationResumesAndUsesNativeTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	a = Agent{ID: "pi", pi: &piBackend{model: a.pi.model, key: a.pi.key}}
+	var fileEvents []Event
 	req.PiState, req.ReadOnly, req.Prompt = state, false, "schema-marker accepted name=resumed project"
+	req.OnEvent = func(e Event) {
+		if e.Kind == "file" {
+			fileEvents = append(fileEvents, e)
+		}
+	}
 	result, err = Run(context.Background(), a, req)
 	if err != nil || !strings.Contains(result.Message, "complete") {
 		t.Fatalf("setup: %v %s", err, result.Message)
+	}
+	if len(fileEvents) != 2 || fileEvents[0].Action != "created" || fileEvents[0].Path != "hello.txt" || fileEvents[1].Action != "edited" || fileEvents[1].Path != "hello.txt" {
+		t.Fatalf("unexpected Pi file events: %+v", fileEvents)
 	}
 	data, err = os.ReadFile(filepath.Join(root, "hello.txt"))
 	if err != nil || string(data) != "resumed project" {

@@ -189,9 +189,6 @@ func runAgentSetup(cmd *cobra.Command, opts setupFlags) (retErr error) {
 			if err != nil {
 				return err
 			}
-			if request.Mode == "new" && (len(plan.Expectations.Files) == 0 || len(plan.Expectations.Commands) == 0) {
-				return errors.New("new repository plan requires source files and build/test acceptance commands")
-			}
 			state.Plan, state.Stage = plan, "review"
 			if err := state.save(); err != nil {
 				return err
@@ -231,8 +228,12 @@ func runAgentSetup(cmd *cobra.Command, opts setupFlags) (retErr error) {
 				phase = setupagent.Repair
 				ui.Stage(tui.SetupApply, "Addressing verification findings · repair 1 of 1")
 			}
-			if _, _, _, err := reconcile.WriteScaffold(root, metadata.Files, false); err != nil {
+			_, _, changes, err := reconcile.WriteScaffold(root, metadata.Files, false)
+			if err != nil {
 				return fmt.Errorf("prepare onboarding scaffold: %w", err)
+			}
+			for _, change := range changes {
+				ui.FileChange(reconcileChangeAction(change.Kind), change.Path)
 			}
 			if err := state.save(); err != nil {
 				return err
@@ -245,42 +246,18 @@ func runAgentSetup(cmd *cobra.Command, opts setupFlags) (retErr error) {
 				return err
 			}
 		}
-		report, verifyErr := verifyAgentSetup(cmd.Context(), root, work, request.StackExecutable, plan, ui, debug)
-		failure := ""
-		if report != nil {
-			var rendered bytes.Buffer
-			report.Render(&rendered, reconcile.RenderOptions{Title: "stack doctor · onboarding verification", Verbose: true})
-			ui.Activity(rendered.String())
-			failure = rendered.String()
-			data, err := report.JSON()
-			if err != nil {
-				return err
-			}
-			state.Failure = string(data)
-			retainSetupChecks(&plan.Expectations, report)
-		}
+		verifyErr := verifyAgentSetup(cmd.Context(), root, work, ui, debug)
 		if verifyErr != nil {
 			if cmd.Context().Err() != nil {
 				return cmd.Context().Err()
 			}
-			state.Failure += "\n" + verifyErr.Error()
+			state.Failure = verifyErr.Error()
 			state.Stage = "repair"
 			if err := state.save(); err != nil {
 				return err
 			}
 			if repairs == 1 {
-				var findings *setupDoctorFindingsError
-				if errors.As(verifyErr, &findings) {
-
-					ui.Warning("Repository setup has verification warnings. It remains unverified; runtime and Studio checks are pending.")
-					quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'" }
-					ui.ShowWarningResult(fmt.Sprintf("Your files and choices are saved. Run doctor again without an agent:\n\ncd %s\nnix develop --command %s doctor --onboarding\n\nRerun the same setup command to resume repair and Studio setup.\nManifest: %s", quote(root), quote(request.StackExecutable), state.path))
-					if opts.tmp {
-						fmt.Fprintln(cmd.OutOrStdout(), root)
-					}
-					return nil
-				}
-				return fmt.Errorf("repository onboarding remains unverified after one repair attempt:\n%s\n%w", failure, verifyErr)
+				return fmt.Errorf("repository onboarding failed after one repair attempt:\n%w", verifyErr)
 			}
 			repairs++
 			continue
@@ -289,15 +266,8 @@ func runAgentSetup(cmd *cobra.Command, opts setupFlags) (retErr error) {
 		if err := state.save(); err != nil {
 			return err
 		}
-
-		passed := 0
-		for _, check := range report.CheckResults {
-			if check.Status == "pass" {
-				passed++
-			}
-		}
-		ui.Verified(fmt.Sprintf("Repository · %d doctor checks passed", passed))
-		summary := "Repository onboarding verified by stack doctor. Runtime and Studio unverified (--no-runtime)."
+		ui.Verified("Repository · nix develop succeeded")
+		summary := "Repository onboarding verified with nix develop. Runtime and Studio unverified (--no-runtime)."
 		if !opts.noRuntime {
 			summary, err = runSetupRuntime(cmd.Context(), root, request.StackExecutable, plan.Services, opts, ui, debug, state)
 			if err != nil {
@@ -316,57 +286,31 @@ func runAgentSetup(cmd *cobra.Command, opts setupFlags) (retErr error) {
 	}
 }
 
-func verifyAgentSetup(ctx context.Context, root, work, executable string, plan *setupagent.Plan, ui *tui.SetupUI, debug io.Writer) (*reconcile.Report, error) {
+func verifyAgentSetup(ctx context.Context, root, work string, ui *tui.SetupUI, debug io.Writer) error {
 	if err := exposeSetupNixInputs(ctx, root); err != nil {
-		return nil, err
+		return err
 	}
 	ui.Progress("Resolving repository flake inputs with Nix…")
+	lockPath := filepath.Join(root, "flake.lock")
+	beforeLock, beforeLockErr := os.ReadFile(lockPath)
 	if err := runSetupLock(ctx, root, work, debug); err != nil {
-		return nil, fmt.Errorf("flake locking failed: %w", err)
+		return fmt.Errorf("flake locking failed: %w", err)
 	}
-	if err := exposeSetupNixInputs(ctx, root); err != nil {
-		return nil, err
-	}
-	ui.Progress("Entering the repository devshell and reconciling generated files…")
-	if err := runFreshReconciliation(ctx, root, executable, debug); err != nil {
-		return nil, fmt.Errorf("fresh reconciliation failed: %w", err)
-	}
-	for _, step := range plan.Prepare {
-		if err := exposeSetupNixInputs(ctx, root); err != nil {
-			return nil, err
-		}
-		ui.Progress(fmt.Sprintf("Preparing %s · %s", step.ID, setupCommandLabel(step.Argv)))
-		if err := runSetupPrepare(ctx, root, step, debug); err != nil {
-			return nil, fmt.Errorf("host preparation %s failed: %w", step.ID, err)
+	if afterLock, err := os.ReadFile(lockPath); err == nil {
+		if errors.Is(beforeLockErr, os.ErrNotExist) {
+			ui.FileChange(tui.SetupFileCreated, "flake.lock")
+		} else if beforeLockErr != nil || !bytes.Equal(beforeLock, afterLock) {
+			ui.FileChange(tui.SetupFileEdited, "flake.lock")
 		}
 	}
 	if err := exposeSetupNixInputs(ctx, root); err != nil {
-		return nil, err
+		return err
 	}
-	// Never trust a file the coding agent could have modified during its turn.
-	frozen, err := json.Marshal(plan.Expectations)
-	if err != nil {
-		return nil, err
+	ui.Stage(tui.SetupVerify, "Verifying repository devshell with nix develop…")
+	if err := runSetupShell(ctx, root, debug, "true"); err != nil {
+		return fmt.Errorf("nix develop failed: %w", err)
 	}
-	expectationsPath := filepath.Join(work, "expectations.json")
-	if err := os.WriteFile(expectationsPath, frozen, 0o600); err != nil {
-		return nil, err
-	}
-	ui.Stage(tui.SetupVerify, "Checking files, configuration, and build/test commands…")
-	return runFreshDoctor(ctx, root, executable, expectationsPath, debug)
-}
-
-func retainSetupChecks(expected *reconcile.Expectations, report *reconcile.Report) {
-	seen := make(map[string]bool, len(expected.RequiredChecks))
-	for _, id := range expected.RequiredChecks {
-		seen[id] = true
-	}
-	for _, check := range report.CheckResults {
-		if check.ID != "" && check.Module != "onboarding" && !seen[check.ID] {
-			expected.RequiredChecks = append(expected.RequiredChecks, check.ID)
-			seen[check.ID] = true
-		}
-	}
+	return nil
 }
 
 func selectSetupAgent(ctx context.Context, requested string, interactive bool, ui *tui.SetupUI) (setupagent.Agent, error) {
@@ -531,22 +475,6 @@ func freshSetupEnvironment(env []string) []string {
 	return clean
 }
 
-func runFreshReconciliation(ctx context.Context, root, stackExecutable string, out io.Writer) error {
-	return runSetupShell(ctx, root, out, stackExecutable, "setup", "--yes", "--only", "codegen,files,fileops")
-}
-
-// runSetupPrepare runs one plan-approved command unchanged in a fresh devshell,
-// like doctor's acceptance commands. Setup owns it so doctor stays a verifier.
-func runSetupPrepare(ctx context.Context, root string, step setupagent.PrepareCommand, out io.Writer) error {
-	dir, err := reconcile.AcceptancePath(root, step.Dir)
-	if err != nil {
-		return err
-	}
-	// The directory is a positional argument, never interpolated into shell code.
-	args := []string{"bash", "--noprofile", "--norc", "-c", `cd -- "$1" && shift && exec "$@"`, "stackpanel-prepare", dir}
-	return runSetupShell(ctx, root, out, append(args, step.Argv...)...)
-}
-
 // runSetupLock owns the daemon-dependent operation. A separate output file
 // prevents Nix from staging flake.lock.
 func runSetupLock(ctx context.Context, root, work string, out io.Writer) error {
@@ -569,10 +497,6 @@ func runSetupLock(ctx context.Context, root, work string, out io.Writer) error {
 		return errors.New("refusing to replace a non-regular flake.lock")
 	}
 	return os.WriteFile(path, data, 0o644)
-}
-
-func runFreshDoctor(ctx context.Context, root, stackExecutable, expectationsPath string, out io.Writer) (*reconcile.Report, error) {
-	return runFreshDoctorArgs(ctx, root, stackExecutable, out, []string{"--strict", "--scope", "repo,build", "--build", "--expectations", expectationsPath, "--json"}, []string{"codegen", "files", "fileops", "checks", "verification"})
 }
 
 // A completed diagnosis with findings is distinct from a broken verifier or
@@ -673,4 +597,15 @@ func (b *setupLogTail) Write(p []byte) (int, error) {
 		b.data = append(b.data, p...)
 	}
 	return n, nil
+}
+
+func reconcileChangeAction(kind reconcile.ChangeKind) tui.SetupFileAction {
+	switch kind {
+	case reconcile.ChangeCreate:
+		return tui.SetupFileCreated
+	case reconcile.ChangeDelete:
+		return tui.SetupFileDeleted
+	default:
+		return tui.SetupFileEdited
+	}
 }
