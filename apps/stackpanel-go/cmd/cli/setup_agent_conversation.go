@@ -28,8 +28,7 @@ func runAgentPhase(ctx context.Context, agent setupagent.Agent, request *setupag
 			Dir: request.Root, Env: freshSetupEnvironment(os.Environ()), ReadOnly: phase == setupagent.Inspection,
 			Prompt: setupagent.BuildPrompt(*request, phase, plan, failure), Timeout: setupStageTimeout,
 			Stdout: debug, Stderr: debug,
-			ProtectedPaths: request.ProtectedPaths,
-			PiState:        state.Pi,
+			PiState: state.Pi,
 			SavePiState: func() error {
 				if state.path != "" {
 					return state.save()

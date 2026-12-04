@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -269,7 +268,7 @@ func TestSetupPrepareRunsPlannedCommandInsideRepository(t *testing.T) {
 	}
 }
 
-func TestSetupLockPreservesGitAndUserEdits(t *testing.T) {
+func TestSetupLockUpdatesWorkingCopyWithoutStaging(t *testing.T) {
 	for _, mode := range []string{"new", "unchanged", "conflicting"} {
 		t.Run(mode, func(t *testing.T) {
 			root := setupGitFixture(t)
@@ -279,10 +278,6 @@ func TestSetupLockPreservesGitAndUserEdits(t *testing.T) {
 				writeSetupGitFile(t, root, "flake.lock", string(original))
 			}
 			ctx := context.Background()
-			guard, err := captureSetupGit(ctx, root)
-			if err != nil {
-				t.Fatal(err)
-			}
 			bin := t.TempDir()
 			script := `#!/bin/sh
 test "$1 $2 $3 $4" = 'flake lock . --output-lock-file' || exit 1
@@ -302,22 +297,19 @@ printf '%s\n' "$TEST_LOCK_CONTENT" > "$5"
 			if mode == "unchanged" {
 				t.Setenv("TEST_LOCK_CONTENT", "user lock")
 			}
-			err = runSetupLock(ctx, root, t.TempDir(), guard, io.Discard)
-			if mode == "conflicting" {
-				if err == nil || !strings.Contains(err.Error(), "preexisting user edits") {
-					t.Fatalf("expected protected lock error: %v", err)
-				}
-			} else if err != nil {
+			before := setupGitTestRun(t, root, "ls-files", "--stage", "-z")
+			if err := runSetupLock(ctx, root, t.TempDir(), io.Discard); err != nil {
 				t.Fatal(err)
 			}
-			if mode != "new" {
-				data, err := os.ReadFile(lock)
-				if err != nil || !bytes.Equal(data, original) {
-					t.Fatalf("changed user lock: %q %v", data, err)
-				}
+			want := "resolved lock\n"
+			if mode == "unchanged" {
+				want = string(original)
 			}
-			if err := guard.Check(ctx); err != nil {
-				t.Fatal(err)
+			if data, err := os.ReadFile(lock); err != nil || string(data) != want {
+				t.Fatalf("want lock %q, got %q: %v", want, data, err)
+			}
+			if after := setupGitTestRun(t, root, "ls-files", "--stage", "-z"); !bytes.Equal(before, after) {
+				t.Fatal("locking changed the Git index")
 			}
 		})
 	}
@@ -333,10 +325,6 @@ func TestSetupLockWithRealNix(t *testing.T) {
 	root := t.TempDir()
 	setupGitTestRun(t, root, "init", "-q")
 	ctx := context.Background()
-	guard, err := captureSetupGit(ctx, root)
-	if err != nil {
-		t.Fatal(err)
-	}
 	// No network or registry needed: exercise the actual daemon and Git-backed
 	// flake machinery with a relative local input.
 	writeSetupGitFile(t, root, "dependency/flake.nix", "{ outputs = _: {}; }\n")
@@ -346,29 +334,25 @@ func TestSetupLockWithRealNix(t *testing.T) {
 		"flake.nix",
 		"{ inputs.test.url = \"path:./dependency\"; outputs = _: {}; }\n",
 	)
-	if err := guard.AddNixInputs(ctx); err != nil {
+	if err := exposeSetupNixInputs(ctx, root); err != nil {
 		t.Fatal(err)
 	}
-	before, err := setupReadIndex(ctx, root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	before := setupGitTestRun(t, root, "ls-files", "--stage", "-z")
 	var diagnostic bytes.Buffer
-	if err := runSetupLock(ctx, root, t.TempDir(), guard, &diagnostic); err != nil {
+	if err := runSetupLock(ctx, root, t.TempDir(), &diagnostic); err != nil {
 		t.Fatalf("host lock: %v\n%s", err, diagnostic.String())
 	}
-	after, err := setupReadIndex(ctx, root)
-	if err != nil || !reflect.DeepEqual(before, after) {
-		t.Fatalf("Nix changed the index: %v", err)
+	if after := setupGitTestRun(t, root, "ls-files", "--stage", "-z"); !bytes.Equal(before, after) {
+		t.Fatal("Nix changed the index")
 	}
 	data, err := os.ReadFile(filepath.Join(root, "flake.lock"))
 	if err != nil || !json.Valid(data) {
 		t.Fatalf("missing real lock: %s %v", data, err)
 	}
-	if err := guard.AddNixInputs(ctx); err != nil {
+	if err := exposeSetupNixInputs(ctx, root); err != nil {
 		t.Fatal(err)
 	}
-	if _, owned := guard.owned["flake.lock"]; !owned {
+	if string(setupGitTestRun(t, root, "ls-files", "--", "flake.lock")) != "flake.lock\n" {
 		t.Fatal("host did not retain visibility of the generated lock")
 	}
 }

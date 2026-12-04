@@ -135,14 +135,22 @@ if tool in ("codex", "claude"):
             assert (root / ".stack/config.nix").is_file(), "host did not write template configuration"
             if new_repo:
                 assert not (root / "flake.lock").exists(), "locking must wait for the app's input edits"
-                (root / "app.py").write_text('def greet(name):\n    return "Hello, " + name\n')
+                (root / "app.py").write_text('from helpers import greet\n')
+                (root / "helpers.py").write_text('def greet(name):\n    return "Hello, " + name\n')
                 assert not (root / "deps.lock").exists(), "lockfiles belong to host preparation"
                 (root / "test_app.py").write_text('from app import greet\nassert greet("world") == "Hello, world"\n'
                                                   'assert open("deps.lock").read() == "locked\\n"\n')
             (root / ".stack/onboarded.nix").write_text("{ onboarded = true; }\n")
-            if state.name == "user-edit-violation":
-                (root / "unrelated.txt").write_text("model overwrote existing user edits\n")
-            if phase == "repair" and state.name == "lock-repair":
+            if state.name == "dirty-repository":
+                subprocess.run(["git", "-c", "user.name=Stackpanel Test", "-c", "user.email=test@example.invalid",
+                                "-c", "commit.gpgsign=false", "commit", "--allow-empty", "--only", "-qm", "during setup"],
+                               cwd=root, check=True)
+                with (root / "unrelated.txt").open("a") as output:
+                    output.write("agent staged edit\n")
+                subprocess.run(["git", "add", "--", "unrelated.txt"], cwd=root, check=True)
+                with (root / "unrelated.txt").open("a") as output:
+                    output.write("agent unstaged edit\n")
+            if phase == "repair" and state.name in ("lock-repair", "lock-failure"):
                 assert "fixture lock error" in prompt
             elif phase == "repair" and state.name == "prepare-repair":
                 assert "host preparation deps failed" in prompt and "fixture registry error" in prompt
@@ -161,7 +169,7 @@ if tool in ("codex", "claude"):
                 assert "Resuming saved onboarding" in prompt
                 if new_repo or state.name == "resume-inspection":
                     assert '\"values\":[\"Python\"]' in prompt
-            configured = state.name in ("malformed-plan", "malformed-complete", "malformed-permanent", "claude-malformed-complete") or phase == "repair" and state.name == "malformed-repair" or new_repo or state.name in ("resume-agent", "resume-inspection", "resume-doctor", "resume-kill", "resume-complete") or phase == "repair" and state.name in ("repair-success", "lock-repair", "prepare-repair", "claude-read-denial") or state.name == "resume-contract" and phase == "repair" and (state / "retry").exists()
+            configured = state.name in ("malformed-plan", "malformed-complete", "malformed-permanent", "claude-malformed-complete") or phase == "repair" and state.name == "malformed-repair" or new_repo or state.name in ("dirty-repository", "resume-agent", "resume-inspection", "resume-doctor", "resume-kill", "resume-complete") or phase == "repair" and state.name in ("repair-success", "lock-repair", "prepare-repair", "claude-read-denial") or state.name == "resume-contract" and phase == "repair" and (state / "retry").exists()
             (root / ".stack/config.nix").write_text(
                 "{ enable = true; " + ("apps.web = {}; " if configured else "") + "}\n")
             emit_message({"status": "complete", "summary": "Setup is complete"})
@@ -179,7 +187,7 @@ elif args[:2] == ["flake", "lock"]:
     assert not output.is_relative_to(root), "lock output must not let Nix stage repository files"
     record({"tool": tool, "args": args, "lock": True})
     marker = state / "lock-attempted"
-    if state.name == "lock-repair" and not marker.exists():
+    if state.name == "lock-failure" or (state.name == "lock-repair" and not marker.exists()):
         marker.touch()
         print("fixture lock error", file=sys.stderr)
         sys.exit(1)
@@ -211,6 +219,9 @@ elif args and args[0] == "build":
 elif args and args[0] == "develop":
     clean_environment()
     assert (root / "flake.lock").is_file(), "host did not lock before devshell entry"
+    if new_repo:
+        assert subprocess.check_output(["git", "ls-files", "--", "helpers.py"], cwd=root) == b"helpers.py\n", \
+            "source not listed in the plan must be visible before devshell entry"
     (root / ".stack/gen/codegen").mkdir(parents=True, exist_ok=True)
     (root / ".stack/gen/codegen/env-manifest.json").write_text(json.dumps({
         "schemaVersion": 1, "dataRoot": ".stack/data", "targets": []}))
@@ -272,8 +283,9 @@ for name in ("codex", "claude", "nix", "write-files"):
     (bin_dir / name).symlink_to(fake.name)
 
 for name, expected_success in (("repair-success", True), ("permanent-failure", False),
-                               ("user-edit-violation", False), ("new-repository", True),
-                               ("lock-repair", True), ("prepare-repair", True), ("claude-read-denial", True),
+                               ("dirty-repository", True), ("new-repository", True),
+                               ("lock-repair", True), ("lock-failure", False),
+                               ("prepare-repair", True), ("claude-read-denial", True),
                                ("claude-read-denial-failure", False), ("resume-agent", False),
                                ("resume-inspection", False), ("resume-doctor", False),
                                ("resume-new", False), ("resume-tmp", False), ("resume-contract", False),
@@ -294,10 +306,18 @@ for name, expected_success in (("repair-success", True), ("permanent-failure", F
     def git(*args):
         return subprocess.check_output(["git", "-C", str(root), *args], stderr=subprocess.DEVNULL)
 
+    def assert_intent_to_add(path):
+        entry = git("ls-files", "--stage", "--debug", "-z", "--", path)
+        assert entry, f"{path} is not visible to Git-backed Nix"
+        flags = int(entry.split(b"\tflags: ")[-1].strip(), 16)
+        assert flags & 0x20000000, f"{path} was not marked intent-to-add"
+        assert git("diff", "--cached", "--", path) == b"", f"{path} has staged contents"
+
     git("init", "-q")
     git("add", ".")
     git("-c", "user.name=Stackpanel Test", "-c", "user.email=test@example.invalid",
         "-c", "commit.gpgsign=false", "commit", "-qm", "fixture")
+    original_head = git("rev-parse", "HEAD")
     (root / "unrelated.txt").write_text("staged change\n")
     git("add", "unrelated.txt")
     (root / "unrelated.txt").write_text("staged change\nunstaged change\n")
@@ -426,6 +446,12 @@ for name, expected_success in (("repair-success", True), ("permanent-failure", F
             del brief["optionSchema"]
             saved["request"]["context"] = json.dumps(brief)
             manifest_path.write_text(json.dumps(saved))
+        if name == "resume-agent":
+            # Older versions recorded Git guards, including violations that blocked resume.
+            saved["git"] = saved["gitViolation"] = {"root": str(root), "head": "0" * 40, "index": {}}
+            manifest_path.write_text(json.dumps(saved))
+        if name in ("resume-doctor", "resume-kill"):
+            assert_intent_to_add(".stack/onboarded.nix")
         (state / "retry").touch()
         if name == "resume-user-fix":
             (root / ".stack/config.nix").write_text("{ enable = true; apps.web = {}; }\n")
@@ -444,6 +470,7 @@ for name, expected_success in (("repair-success", True), ("permanent-failure", F
         assert completed["stage"] == "complete", completed["stage"]
         assert completed["root"] == str(root)
         assert not completed.get("lastError")
+        assert "git" not in completed and "gitViolation" not in completed
         calls = [json.loads(line) for line in (state / "calls.jsonl").read_text().splitlines()]
         phases = [call["phase"] for call in calls if call["tool"] == provider]
         if name in ("resume-doctor", "resume-kill", "resume-user-fix", "resume-complete"):
@@ -481,10 +508,12 @@ for name, expected_success in (("repair-success", True), ("permanent-failure", F
     if provider == "claude":
         assert "Warning: Claude read permission denied: Glob" in result.stderr
         assert "doctor still verifies" in result.stderr
-    if name != "user-edit-violation":
-        expected_locks = 1 if name == "new-repository" else 2
-        assert sum(bool(call.get("lock")) for call in calls) == expected_locks
+    expected_locks = 1 if name in ("dirty-repository", "new-repository") else 2
+    assert sum(bool(call.get("lock")) for call in calls) == expected_locks
+    assert_intent_to_add(".stack/onboarded.nix")
     if name == "new-repository":
+        for path in ("app.py", "test_app.py", "deps.lock"):
+            assert_intent_to_add(path)
         assert [call["phase"] for call in calls if call["tool"] == provider] == ["inspection", "inspection", "setup"]
         assert [call["stage"] for call in calls if "stage" in call] == ["reconcile", "prepare", "doctor"]
         report = json.loads((state / "doctor-1.json").read_text())
@@ -495,14 +524,23 @@ for name, expected_success in (("repair-success", True), ("permanent-failure", F
         assert "turn.completed" not in result.stderr and "item.completed" not in result.stderr
         print("PASS: new-repository (question round, empty target, host preparation, source visibility and real acceptance command)")
         continue
-    visibility = git("ls-files", "--stage", "--debug", "-z", "--", ".stack/onboarded.nix")
-    if expected_success or warning_only:
-        flags = int(visibility.split(b"\tflags: ")[-1].strip(), 16)
-        assert flags & 0x20000000, "successful onboarding must remain evaluable"
-    else:
-        assert visibility == b"", "failed onboarding left its own index entries behind"
-    assert (root / ".stack/onboarded.nix").is_file(), "cleanup deleted agent worktree output"
+    assert (root / ".stack/onboarded.nix").is_file()
+    if name == "dirty-repository":
+        assert [call["phase"] for call in calls if call["tool"] == provider] == ["inspection", "setup"]
+        assert [call["stage"] for call in calls if "stage" in call] == ["reconcile", "doctor"]
+        assert git("rev-parse", "HEAD^") == original_head
+        assert git("show", ":unrelated.txt") == b"staged change\nunstaged change\nagent staged edit\n"
+        assert (root / "unrelated.txt").read_text() == "staged change\nunstaged change\nagent staged edit\nagent unstaged edit\n"
+        print("PASS: dirty-repository (HEAD, index and worktree changes did not block verification)")
+        continue
     assert git("diff", "--cached", "--", "unrelated.txt") == staged
+    if name == "lock-failure":
+        assert [call["phase"] for call in calls if call["tool"] == provider] == ["inspection", "setup", "repair"]
+        assert not any("stage" in call for call in calls), "devshell entered despite failed locking"
+        assert "flake locking failed" in result.stderr
+        assert git("diff", "--", "unrelated.txt") == unstaged
+        print("PASS: lock-failure (intent-to-add retained after nonzero exit)")
+        continue
     if name == "lock-repair":
         assert [call["phase"] for call in calls if call["tool"] == provider] == ["inspection", "setup", "repair"]
         assert [call["stage"] for call in calls if "stage" in call] == ["reconcile", "doctor"]
@@ -515,13 +553,7 @@ for name, expected_success in (("repair-success", True), ("permanent-failure", F
         assert not (state / "doctor-2.json").exists(), "doctor ran before host preparation succeeded"
         print("PASS: prepare-repair (failed host preparation reached the single repair attempt)")
         continue
-    if name == "user-edit-violation":
-        assert [call["phase"] for call in calls if call["tool"] == provider] == ["inspection", "setup"]
-        assert not any("stage" in call for call in calls), "reconciliation ran after user edits were overwritten"
-        assert "preexisting user edits" in result.stderr and "nothing was reverted" in result.stderr
-        assert (root / "unrelated.txt").read_text() == "model overwrote existing user edits\n"
-        print("PASS: user-edit-violation (stopped before reconciliation, no automatic revert)")
-        continue
+
     assert [call["phase"] for call in calls if call["tool"] == provider] == ["inspection", "setup", "repair"]
     assert [call["stage"] for call in calls if "stage" in call] == ["reconcile", "doctor", "reconcile", "doctor"]
     reports = [json.loads(path.read_text()) for path in sorted(state.glob("doctor-*.json"))]

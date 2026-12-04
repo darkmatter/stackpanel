@@ -193,7 +193,7 @@ func TestPiFileToolPolicy(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(root, "link")); err != nil {
 		t.Fatal(err)
 	}
-	tools, err := piTools(root, false, []string{"user.txt"})
+	tools, err := piTools(root, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,9 +207,13 @@ func TestPiFileToolPolicy(t *testing.T) {
 			})
 		}
 		if tool.Name == "write" {
-			_, err := tool.Execute(context.Background(), "test", map[string]any{"path": "user.txt", "content": "bad"}, nil)
-			if err == nil {
-				t.Fatal("overwrote protected user file")
+			_, err := tool.Execute(context.Background(), "test", map[string]any{"path": "user.txt", "content": "updated"}, nil)
+			if err != nil {
+				t.Fatalf("write existing repo file: %v", err)
+			}
+			data, err := os.ReadFile(filepath.Join(root, "user.txt"))
+			if err != nil || string(data) != "updated" {
+				t.Fatalf("updated repo file = %q, %v", data, err)
 			}
 		}
 	}

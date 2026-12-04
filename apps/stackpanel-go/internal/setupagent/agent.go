@@ -43,11 +43,10 @@ type RunRequest struct {
 	OnEvent  func(Event)
 	// Env defaults to the current process environment. Authentication and model
 	// selection remain the installed CLI's responsibility.
-	Env            []string
-	Timeout        time.Duration
-	ProtectedPaths []string
-	PiState        *PiState
-	SavePiState    func() error
+	Env         []string
+	Timeout     time.Duration
+	PiState     *PiState
+	SavePiState func() error
 }
 
 // Event is provider-independent progress. Provider JSON stays in the debug log.
@@ -94,7 +93,7 @@ func Probe(ctx context.Context, agent Agent) (Capabilities, error) {
 	// unsupported; help omission is not evidence of incompatibility.
 	case "claude":
 		args = []string{"--help"}
-		required = []string{"--print", "--output-format", "stream-json", "--permission-mode", "plan", "acceptEdits", "--strict-mcp-config", "--mcp-config", "--settings", "--disallowedTools"}
+		required = []string{"--print", "--output-format", "stream-json", "--permission-mode", "plan", "acceptEdits", "--strict-mcp-config", "--mcp-config", "--settings"}
 	case "opencode":
 		return Capabilities{Reason: "OpenCode is installed, but this experiment cannot enforce read-only inspection with its configurable agents; select codex or claude"}, nil
 	default:
@@ -147,21 +146,12 @@ func commandFor(agent Agent, req RunRequest) ([]string, error) {
 		if req.ReadOnly {
 			mode, allowedTools = "plan", "Read,Glob,Grep"
 		}
-		deniedTools, err := claudeProtectedTools(req)
-		if err != nil {
-			return nil, err
-		}
-		args := []string{
+		return []string{
 			"--print", "--output-format", "stream-json", "--verbose",
 			"--permission-mode", mode,
 			"--tools", allowedTools, "--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`,
 			"--settings", `{"disableAllHooks":true}`,
-		}
-		if len(deniedTools) != 0 {
-			args = append(args, "--disallowedTools")
-			args = append(args, deniedTools...)
-		}
-		return args, nil
+		}, nil
 	default:
 		return nil, fmt.Errorf("unsupported setup agent %q", agent.ID)
 	}

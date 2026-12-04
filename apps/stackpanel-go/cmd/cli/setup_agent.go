@@ -63,9 +63,6 @@ func runAgentSetup(cmd *cobra.Command, opts setupFlags) (retErr error) {
 		if err := state.restoreOptions(cmd, &opts); err != nil {
 			return err
 		}
-		if err := state.checkGitViolation(cmd.Context()); err != nil {
-			return err
-		}
 		ui.Progress(fmt.Sprintf("Resuming %s · %d saved answers\n%s", state.Stage, len(state.Request.Answers), state.Root))
 		// A failed repair or previously verified runtime may have been fixed by
 		// the user. Check current files before spending another model turn.
@@ -119,31 +116,6 @@ func runAgentSetup(cmd *cobra.Command, opts setupFlags) (retErr error) {
 		return state.save()
 	}
 	root := state.Root
-	gitGuard, err := captureSetupGit(cmd.Context(), root)
-	if err != nil {
-		return err
-	}
-	gitGuard.allowStackpanelConfig(root)
-	if resuming {
-		state.restoreGit(gitGuard)
-	}
-	keepNixInputs := false
-	defer func() {
-		cleanupCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		guardErr := gitGuard.Check(cleanupCtx)
-		retErr = errors.Join(retErr, guardErr)
-		if guardErr != nil && gitGuard.root != "" {
-			state.GitViolation = &setupGitCheckpoint{Root: gitGuard.root, Head: gitGuard.head, Index: gitGuard.index, Protected: gitGuard.protected}
-		}
-		if !keepNixInputs || guardErr != nil {
-			retErr = errors.Join(retErr, gitGuard.Close(cleanupCtx))
-		}
-		// This also records partial agent output on cancellation or CLI errors.
-		if guardErr == nil {
-			retErr = errors.Join(retErr, state.checkpoint(cleanupCtx, gitGuard))
-		}
-	}()
 	ui.Identify(root, state.Agent)
 	if state.Request.Context == "" {
 		ui.Stage(tui.SetupInspect, "Loading the Stackpanel template…")
@@ -165,16 +137,6 @@ func runAgentSetup(cmd *cobra.Command, opts setupFlags) (retErr error) {
 	}
 	request.Resuming = resuming
 	request.PreviousError = state.LastError
-	if strings.Contains(request.PreviousError, ".stack/config.nix") || strings.Contains(request.PreviousError, ".stack/data.nix") {
-		request.PreviousError = ""
-	}
-	request.ProtectedPaths = nil
-	for _, path := range sortedKeys(gitGuard.protected) {
-		rel, err := filepath.Rel(root, filepath.Join(gitGuard.root, path))
-		if err == nil && filepath.IsLocal(rel) {
-			request.ProtectedPaths = append(request.ProtectedPaths, rel)
-		}
-	}
 	var metadata struct {
 		Files  map[string]string   `json:"templateFiles"`
 		Addons []nixeval.AddonSpec `json:"addons"`
@@ -185,7 +147,7 @@ func runAgentSetup(cmd *cobra.Command, opts setupFlags) (retErr error) {
 	if _, err := setupAgentExpectations(reconcile.Expectations{Version: 1}, opts, metadata.Addons); err != nil {
 		return err
 	}
-	if err := state.checkpoint(cmd.Context(), gitGuard); err != nil {
+	if err := state.save(); err != nil {
 		return err
 	}
 	var debug io.Writer = io.Discard
@@ -231,7 +193,7 @@ func runAgentSetup(cmd *cobra.Command, opts setupFlags) (retErr error) {
 				return errors.New("new repository plan requires source files and build/test acceptance commands")
 			}
 			state.Plan, state.Stage = plan, "review"
-			if err := state.checkpoint(cmd.Context(), gitGuard); err != nil {
+			if err := state.save(); err != nil {
 				return err
 			}
 		}
@@ -272,18 +234,18 @@ func runAgentSetup(cmd *cobra.Command, opts setupFlags) (retErr error) {
 			if _, _, _, err := reconcile.WriteScaffold(root, metadata.Files, false); err != nil {
 				return fmt.Errorf("prepare onboarding scaffold: %w", err)
 			}
-			if err := state.checkpoint(cmd.Context(), gitGuard); err != nil {
+			if err := state.save(); err != nil {
 				return err
 			}
 			if _, err := runAgentPhase(cmd.Context(), agent, request, phase, plan, state.Failure, ui, debug, state); err != nil {
 				return err
 			}
 			state.Stage = "verify"
-			if err := state.checkpoint(cmd.Context(), gitGuard); err != nil {
+			if err := state.save(); err != nil {
 				return err
 			}
 		}
-		report, verifyErr := verifyAgentSetup(cmd.Context(), root, work, request.StackExecutable, plan, gitGuard, ui, debug, state)
+		report, verifyErr := verifyAgentSetup(cmd.Context(), root, work, request.StackExecutable, plan, ui, debug)
 		failure := ""
 		if report != nil {
 			var rendered bytes.Buffer
@@ -303,13 +265,13 @@ func runAgentSetup(cmd *cobra.Command, opts setupFlags) (retErr error) {
 			}
 			state.Failure += "\n" + verifyErr.Error()
 			state.Stage = "repair"
-			if err := state.checkpoint(cmd.Context(), gitGuard); err != nil {
+			if err := state.save(); err != nil {
 				return err
 			}
 			if repairs == 1 {
 				var findings *setupDoctorFindingsError
 				if errors.As(verifyErr, &findings) {
-					keepNixInputs = true
+
 					ui.Warning("Repository setup has verification warnings. It remains unverified; runtime and Studio checks are pending.")
 					quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'" }
 					ui.ShowWarningResult(fmt.Sprintf("Your files and choices are saved. Run doctor again without an agent:\n\ncd %s\nnix develop --command %s doctor --onboarding\n\nRerun the same setup command to resume repair and Studio setup.\nManifest: %s", quote(root), quote(request.StackExecutable), state.path))
@@ -324,10 +286,10 @@ func runAgentSetup(cmd *cobra.Command, opts setupFlags) (retErr error) {
 			continue
 		}
 		state.Failure, state.Stage = "", "runtime"
-		if err := state.checkpoint(cmd.Context(), gitGuard); err != nil {
+		if err := state.save(); err != nil {
 			return err
 		}
-		keepNixInputs = true
+
 		passed := 0
 		for _, check := range report.CheckResults {
 			if check.Status == "pass" {
@@ -343,7 +305,7 @@ func runAgentSetup(cmd *cobra.Command, opts setupFlags) (retErr error) {
 			}
 		}
 		state.Stage = "complete"
-		if err := state.checkpoint(cmd.Context(), gitGuard); err != nil {
+		if err := state.save(); err != nil {
 			return err
 		}
 		ui.ShowResult(summary)
@@ -354,47 +316,32 @@ func runAgentSetup(cmd *cobra.Command, opts setupFlags) (retErr error) {
 	}
 }
 
-func verifyAgentSetup(ctx context.Context, root, work, executable string, plan *setupagent.Plan, guard *setupGitGuard, ui *tui.SetupUI, debug io.Writer, state *setupManifest) (*reconcile.Report, error) {
-	if err := guard.AddNixInputs(ctx, plan.Expectations.Files...); err != nil {
-		return nil, err
-	}
-	if err := state.checkpoint(ctx, guard); err != nil {
+func verifyAgentSetup(ctx context.Context, root, work, executable string, plan *setupagent.Plan, ui *tui.SetupUI, debug io.Writer) (*reconcile.Report, error) {
+	if err := exposeSetupNixInputs(ctx, root); err != nil {
 		return nil, err
 	}
 	ui.Progress("Resolving repository flake inputs with Nix…")
-	if err := runSetupLock(ctx, root, work, guard, debug); err != nil {
+	if err := runSetupLock(ctx, root, work, debug); err != nil {
 		return nil, fmt.Errorf("flake locking failed: %w", err)
 	}
-	if err := guard.AddNixInputs(ctx, plan.Expectations.Files...); err != nil {
-		return nil, err
-	}
-	if err := state.checkpoint(ctx, guard); err != nil {
+	if err := exposeSetupNixInputs(ctx, root); err != nil {
 		return nil, err
 	}
 	ui.Progress("Entering the repository devshell and reconciling generated files…")
 	if err := runFreshReconciliation(ctx, root, executable, debug); err != nil {
 		return nil, fmt.Errorf("fresh reconciliation failed: %w", err)
 	}
-	if err := guard.AddNixInputs(ctx, plan.Expectations.Files...); err != nil {
-		return nil, err
-	}
-	if err := state.checkpoint(ctx, guard); err != nil {
-		return nil, err
-	}
 	for _, step := range plan.Prepare {
+		if err := exposeSetupNixInputs(ctx, root); err != nil {
+			return nil, err
+		}
 		ui.Progress(fmt.Sprintf("Preparing %s · %s", step.ID, setupCommandLabel(step.Argv)))
 		if err := runSetupPrepare(ctx, root, step, debug); err != nil {
 			return nil, fmt.Errorf("host preparation %s failed: %w", step.ID, err)
 		}
 	}
-	if len(plan.Prepare) > 0 {
-		// Lockfiles and manifests the commands created are Nix inputs too.
-		if err := guard.AddNixInputs(ctx, plan.Expectations.Files...); err != nil {
-			return nil, err
-		}
-		if err := state.checkpoint(ctx, guard); err != nil {
-			return nil, err
-		}
+	if err := exposeSetupNixInputs(ctx, root); err != nil {
+		return nil, err
 	}
 	// Never trust a file the coding agent could have modified during its turn.
 	frozen, err := json.Marshal(plan.Expectations)
@@ -601,8 +548,8 @@ func runSetupPrepare(ctx context.Context, root string, step setupagent.PrepareCo
 }
 
 // runSetupLock owns the daemon-dependent operation. A separate output file
-// prevents Nix from staging flake.lock and lets us preserve existing user edits.
-func runSetupLock(ctx context.Context, root, work string, guard *setupGitGuard, out io.Writer) error {
+// prevents Nix from staging flake.lock.
+func runSetupLock(ctx context.Context, root, work string, out io.Writer) error {
 	output := filepath.Join(work, "flake.lock")
 	if err := os.Remove(output); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -617,11 +564,6 @@ func runSetupLock(ctx context.Context, root, work string, guard *setupGitGuard, 
 	path := filepath.Join(root, "flake.lock")
 	if current, err := os.ReadFile(path); err == nil && bytes.Equal(current, data) {
 		return nil
-	}
-	if rel, err := filepath.Rel(guard.root, path); err == nil {
-		if _, protected := guard.protected[rel]; protected {
-			return errors.New("flake inputs require changing preexisting user edits in flake.lock; lock file was left unchanged")
-		}
 	}
 	if info, err := os.Lstat(path); err == nil && !info.Mode().IsRegular() {
 		return errors.New("refusing to replace a non-regular flake.lock")

@@ -81,7 +81,7 @@ func runPi(ctx context.Context, backend *piBackend, req RunRequest) (result RunR
 	if err != nil {
 		return result, err
 	}
-	tools, err := piTools(req.Dir, req.ReadOnly, req.ProtectedPaths)
+	tools, err := piTools(req.Dir, req.ReadOnly)
 	if err != nil {
 		return result, err
 	}

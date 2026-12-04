@@ -36,8 +36,6 @@ type setupManifest struct {
 	Failure       string                  `json:"verificationFailure,omitempty"`
 	LastError     string                  `json:"lastError,omitempty"`
 	StudioSession string                  `json:"studioSession,omitempty"`
-	Git           *setupGitCheckpoint     `json:"git,omitempty"`
-	GitViolation  *setupGitCheckpoint     `json:"gitViolation,omitempty"`
 	UpdatedAt     time.Time               `json:"updatedAt"`
 	path          string
 }
@@ -54,14 +52,6 @@ type setupSavedOptions struct {
 	StudioURL   string   `json:"studioURL,omitempty"`
 	AgentPort   int      `json:"agentPort,omitempty"`
 	AgentModel  string   `json:"agentModel,omitempty"`
-}
-
-type setupGitCheckpoint struct {
-	Root      string                       `json:"root"`
-	Head      string                       `json:"head"`
-	Editable  map[string]setupFileState    `json:"editable"`
-	Protected map[string]setupFileState    `json:"protected,omitempty"`
-	Index     map[string][]setupIndexEntry `json:"index"`
 }
 
 func setupStateDirectory() string {
@@ -121,7 +111,20 @@ func writeSetupJSON(path string, value any) error {
 
 func loadSetupManifest(root string) (*setupManifest, error) {
 	s := &setupManifest{path: setupStatePath(root)}
-	if err := readSetupJSON(s.path, s); err != nil {
+	// Decode retired Git fields only for compatibility with existing sessions.
+	type manifestFields setupManifest
+	type requestFields setupagent.SetupRequest
+	saved := struct {
+		*manifestFields
+		Git          json.RawMessage `json:"git"`
+		GitViolation json.RawMessage `json:"gitViolation"`
+		Request      struct {
+			*requestFields
+			ProtectedPaths json.RawMessage `json:"protectedPaths"`
+		} `json:"request"`
+	}{manifestFields: (*manifestFields)(s)}
+	saved.Request.requestFields = (*requestFields)(&s.Request)
+	if err := readSetupJSON(s.path, &saved); err != nil {
 		return nil, err
 	}
 	if s.Version != 1 || s.Root != root || (s.Request.Root != "" && s.Request.Root != root) {
@@ -146,77 +149,6 @@ func loadSetupManifest(root string) (*setupManifest, error) {
 func (s *setupManifest) save() error {
 	s.UpdatedAt = time.Now().UTC()
 	return writeSetupJSON(s.path, s)
-}
-
-// Take a new Git baseline on every invocation. Only unchanged, checkpointed
-// setup output is editable again; user edits/staging since a checkpoint remain
-// protected. An abrupt kill can leave uncheckpointed output, which is preserved
-// conservatively too. We never reset HEAD, restore files, or unstage user work.
-func (s *setupManifest) restoreGit(g *setupGitGuard) {
-	if s.Git == nil || s.Git.Root != g.root || s.Git.Head != g.head {
-		return
-	}
-	for path, state := range s.Git.Editable {
-		if current, ok := g.protected[path]; ok && current == state && reflect.DeepEqual(g.index[path], s.Git.Index[path]) {
-			delete(g.protected, path)
-		}
-	}
-}
-
-func isEditableStackpanelConfig(rel string) bool {
-	switch filepath.ToSlash(filepath.Clean(rel)) {
-	case ".stack/config.nix", ".stack/data.nix", ".stack/reconcile.json":
-		return true
-	default:
-		return false
-	}
-}
-
-func (g *setupGitGuard) allowStackpanelConfig(target string) {
-	if g == nil || g.root == "" {
-		return
-	}
-	for path := range g.protected {
-		rel, err := filepath.Rel(target, filepath.Join(g.root, path))
-		if err == nil && isEditableStackpanelConfig(rel) {
-			delete(g.protected, path)
-		}
-	}
-}
-
-func (s *setupManifest) checkGitViolation(ctx context.Context) error {
-	if previous := s.GitViolation; previous != nil {
-		for path := range previous.Protected {
-			rel, err := filepath.Rel(s.Root, filepath.Join(previous.Root, path))
-			if err == nil && isEditableStackpanelConfig(rel) {
-				delete(previous.Protected, path)
-			}
-		}
-		guard := &setupGitGuard{root: previous.Root, head: previous.Head, index: previous.Index, protected: previous.Protected}
-		if err := guard.Check(ctx); err != nil {
-			return err
-		}
-		s.GitViolation = nil
-	}
-	return nil
-}
-
-func (s *setupManifest) checkpoint(ctx context.Context, g *setupGitGuard) error {
-	if err := g.Check(ctx); err != nil {
-		return err
-	}
-	current, err := captureSetupGit(ctx, s.Root)
-	if err != nil {
-		return err
-	}
-	snapshot := &setupGitCheckpoint{Root: g.root, Head: g.head, Editable: map[string]setupFileState{}, Index: current.index}
-	for path, state := range current.protected {
-		if _, protected := g.protected[path]; !protected {
-			snapshot.Editable[path] = state
-		}
-	}
-	s.Git = snapshot
-	return s.save()
 }
 
 func setupStateLock(path string) (*flock.Flock, error) {

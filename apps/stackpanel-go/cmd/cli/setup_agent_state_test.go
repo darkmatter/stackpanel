@@ -145,64 +145,6 @@ func TestSetupAnswersCheckpointBeforeNextQuestion(t *testing.T) {
 	}
 }
 
-func TestSetupResumeProtectsEditsBetweenRuns(t *testing.T) {
-	for _, change := range []string{"none", "working", "staged", "head", "uncheckpointed"} {
-		t.Run(change, func(t *testing.T) {
-			setupStateTestEnvironment(t)
-			root := setupGitFixture(t)
-			ctx := context.Background()
-			g, err := captureSetupGit(ctx, root)
-			if err != nil {
-				t.Fatal(err)
-			}
-			s := &setupManifest{Version: 1, Root: root, Stage: "inspection", path: setupStatePath(root)}
-			writeSetupGitFile(t, root, "clean.txt", "setup work")
-			writeSetupGitFile(t, root, ".stack/new.nix", "{}")
-			if err := s.checkpoint(ctx, g); err != nil {
-				t.Fatal(err)
-			}
-			switch change {
-			case "working":
-				writeSetupGitFile(t, root, "clean.txt", "user edited after failure")
-			case "staged":
-				setupGitTestRun(t, root, "add", "clean.txt")
-			case "head":
-				setupGitTestRun(t, root, "commit", "--allow-empty", "-qm", "user commit")
-			case "uncheckpointed":
-				writeSetupGitFile(t, root, "clean.txt", "unknown work after checkpoint")
-			}
-			g, err = captureSetupGit(ctx, root)
-			if err != nil {
-				t.Fatal(err)
-			}
-			saved, err := loadSetupManifest(root)
-			if err != nil {
-				t.Fatal(err)
-			}
-			saved.restoreGit(g)
-			_, protected := g.protected["clean.txt"]
-			if protected != (change != "none") {
-				t.Fatalf("protected=%v after %s", protected, change)
-			}
-			if _, ok := g.protected["unstaged.txt"]; !ok {
-				t.Fatal("lost original user edit protection")
-			}
-			if change == "none" {
-				writeSetupGitFile(t, root, "clean.txt", "continued setup work")
-				if err := g.AddNixInputs(ctx); err != nil {
-					t.Fatal(err)
-				}
-				if len(g.owned[".stack/new.nix"]) != 1 {
-					t.Fatal("partial Nix input was not visible on resume")
-				}
-				if err := g.Check(ctx); err != nil {
-					t.Fatal(err)
-				}
-			}
-		})
-	}
-}
-
 func TestSetupResumeRestoresOptionsWithoutWeakeningPlan(t *testing.T) {
 	s := &setupManifest{Agent: "claude", Options: setupSavedOptions{Template: "minimal", With: []string{"go"}, NoRuntime: true}}
 	cmd := &cobra.Command{}
@@ -312,73 +254,35 @@ func TestSetupResumeStudioReceipt(t *testing.T) {
 	}
 }
 
-func TestSetupResumeDoesNotForgetGitViolation(t *testing.T) {
+func TestSetupResumeIgnoresLegacyGitProtection(t *testing.T) {
 	setupStateTestEnvironment(t)
-	root := setupGitFixture(t)
-	ctx := context.Background()
-	g, err := captureSetupGit(ctx, root)
+	root := t.TempDir()
+	path := setupStatePath(root)
+	legacy := map[string]any{
+		"version": 1, "root": root, "stage": "inspection",
+		"git": map[string]any{"head": "old"}, "gitViolation": map[string]any{"head": "old"},
+		"request": map[string]any{"root": root, "protectedPaths": []string{"flake.nix"}},
+	}
+	if err := writeSetupJSON(path, legacy); err != nil {
+		t.Fatal(err)
+	}
+	state, err := loadSetupManifest(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	before, err := os.ReadFile(filepath.Join(root, "unstaged.txt"))
+	if state.Request.Root != root {
+		t.Fatalf("saved request was not restored: %+v", state.Request)
+	}
+	if err := state.save(); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeSetupGitFile(t, root, "unstaged.txt", "agent overwrote user edits")
-	s := &setupManifest{Version: 1, Root: root, Stage: "inspection", path: setupStatePath(root), GitViolation: &setupGitCheckpoint{
-		Root: g.root, Head: g.head, Index: g.index, Protected: g.protected,
-	}}
-	if err := s.save(); err != nil {
-		t.Fatal(err)
-	}
-	s, err = loadSetupManifest(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.checkGitViolation(ctx); err == nil {
-		t.Fatal("retry accepted an unresolved Git violation")
-	}
-	writeSetupGitFile(t, root, "unstaged.txt", string(before))
-	if err := s.checkGitViolation(ctx); err != nil || s.GitViolation != nil {
-		t.Fatalf("could not resume after restoring edits: %v", err)
-	}
-}
-
-func TestAllowStackpanelConfigUnprotectsPreexistingScaffoldConfig(t *testing.T) {
-	setupStateTestEnvironment(t)
-	root := setupGitFixture(t)
-	ctx := context.Background()
-
-	// Simulate running non-agent `stack setup` first, which leaves untracked
-	// .stack/config.nix, .stack/data.nix, and .stack/reconcile.json on disk.
-	writeSetupGitFile(t, root, ".stack/config.nix", "# starter template\n{\n  ide.vscode.enable = true;\n}\n")
-	writeSetupGitFile(t, root, ".stack/data.nix", "{}\n")
-	writeSetupGitFile(t, root, ".stack/reconcile.json", "{\"version\":1}\n")
-	writeSetupGitFile(t, root, ".stack/addons.json", "{\"addons\":{}}\n")
-
-	g, err := captureSetupGit(ctx, root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	g.allowStackpanelConfig(root)
-
-	for _, p := range []string{".stack/config.nix", ".stack/data.nix", ".stack/reconcile.json"} {
-		if _, protected := g.protected[p]; protected {
-			t.Fatalf("expected %s to be editable during agent setup, but it remained protected", p)
+	for _, key := range []string{`"git"`, `"gitViolation"`, `"protectedPaths"`} {
+		if strings.Contains(string(data), key) {
+			t.Fatalf("saved manifest still contains %s", key)
 		}
-	}
-	for _, p := range []string{"unstaged.txt", ".stack/addons.json"} {
-		if _, protected := g.protected[p]; !protected {
-			t.Fatalf("unrelated user file %s must remain protected", p)
-		}
-	}
-
-	// Agent edits .stack/config.nix and AddNixInputs exposes it to Git-backed Nix eval.
-	writeSetupGitFile(t, root, ".stack/config.nix", "{ enable = true; }\n")
-	if err := g.AddNixInputs(ctx); err != nil {
-		t.Fatalf("AddNixInputs failed after editing .stack/config.nix: %v", err)
-	}
-	if len(g.owned[".stack/config.nix"]) != 1 {
-		t.Fatalf("expected .stack/config.nix to be staged with intent-to-add, got %+v", g.owned)
 	}
 }

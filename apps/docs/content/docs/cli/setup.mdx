@@ -153,8 +153,8 @@ A plan can list host preparation commands, such as `bun install`, for the
 dependencies and lockfiles a sandboxed agent cannot produce. The plan review shows
 them, and accepting the plan approves them. Stackpanel runs them unchanged in the
 repository devshell, with network access, after reconciliation and before every
-doctor run. Lockfiles they create become visible to Git-backed Nix evaluation when
-the plan lists them as files. Doctor itself never installs anything, so
+doctor run. Unignored lockfiles they create become visible to Git-backed Nix
+before the next devshell entry or build. Doctor itself never installs anything, so
 `doctor --onboarding` does not run them.
 
 Stackpanel then enters a fresh Nix shell, reconciles generated files, runs the
@@ -188,16 +188,15 @@ launch an agent. Agent onboarding cannot be combined with `--only`, `--skip`, or
 `--reconsider`. Shell entry still executes the repository's normal hooks, including
 generation and project registration; this also applies to `--tmp` repositories.
 
-Stackpanel records the initial Git index and existing dirty files. Changes to
-those user edits stop verification without reverting files. New onboarding inputs
-and source/manifests listed in the accepted plan are marked with
-`git add --intent-to-add` for Git-backed Nix evaluation. These
-entries remain after success so subsequent shell entry sees the files; their
-contents are not staged. Verification warnings also retain these entries so
-doctor can re-evaluate the repository. Other failed setup operations remove their
-temporary entries. Once repository
-verification passes, the entries remain even if runtime setup fails, so the
-configured repository stays evaluable. Review the resulting repository diff.
+Setup does not require a clean Git working tree. The agent can edit files with
+existing changes, and changes to HEAD, the index, or working-tree files do not by
+themselves block verification. Setup does not revert those changes.
+
+Before the first devshell entry or build, Stackpanel marks untracked, unignored
+files in the target with `git add -N`, excluding Stackpanel-generated and runtime
+paths. This makes the files visible to Git-backed Nix without staging their contents. Once added,
+these entries remain after success, failure, or interruption. Review both your
+working-tree and staged diffs after onboarding.
 
 ### Create a new repository
 
@@ -228,8 +227,8 @@ Setup saves a versioned JSON manifest beside the user config, normally
 the exact path. It respects `XDG_CONFIG_HOME` and `STACKPANEL_USER_CONFIG`. Files
 are private, written atomically, and kept outside the repository. The manifest
 records the selected agent, template and addon choices, question/answer transcript,
-proposed or accepted plan, verification failures, Git fingerprints, and runtime
-handoff. Malformed final replies are also saved for recovery. Full provider event
+proposed or accepted plan, verification failures, and runtime handoff. Malformed
+final replies are also saved for recovery. Full provider event
 logs remain opt-in through `--agent-log`.
 
 Repeating `--tmp` from the same directory reuses its latest unfinished repository.
@@ -246,11 +245,9 @@ count as verification. A failed verification allows at most one repair per
 invocation, preserving the accepted expectations and previously observed checks
 across retries. A valid Studio handoff is reused, with live readiness checked again.
 
-Unchanged, checkpointed setup output remains editable. New user edits and staging
-between runs are protected. Files changed after the last checkpoint, including
-output left by a hard kill, are conservatively protected too. Setup never restores
-files or resets Git history. A detected Git protection violation must be resolved
-before resuming.
+Changes to files, staging, or HEAD between runs do not block resume. Resumed
+onboarding can edit the current files, including changes made since the last run.
+Git fingerprints and protection violations from older manifests are ignored.
 
 Omitted configuration flags inherit saved selections. Changing `--template`,
 `--flake`, or addon choices requires `--restart` to review a new plan. Runtime
@@ -288,39 +285,42 @@ denials stop the experiment with the provider's diagnostic.
 
 ## Flags
 
-| Flag | Type | Default | Description |
-|------|------|---------|-------------|
-| `--yes, -y` | `bool` | `false` | Skip confirmation and take every default answer |
-| `--json` | `bool` | `false` | Print the plan as JSON and exit without applying |
-| `--dry-run` | `bool` | `false` | Show the report and exit without applying |
-| `--only` | `strings` | _none_ | Run only these reconcilers (repeatable) |
-| `--skip` | `strings` | _none_ | Skip these reconcilers (repeatable) |
-| `--reconsider` | `bool` | `false` | Re-offer addons that were declined at their current revision |
-| `--force` | `bool` | `false` | Overwrite existing scaffolding files and rewrite generated files |
-| `--flake` | `string` | _none_ | Stackpanel flake reference used for scaffolding (default: github:darkmatter/stackpanel) |
-| `--template` | `string` | `default` | Scaffolding template name |
-| `--tmp` | `bool` | `false` | Create the project in a temporary git repository and print its path |
-| `--non-interactive` | `bool` | `false` | Never prompt (same as `--yes`) |
-| `--with` | `strings` | _none_ | Accept an addon by id without prompting (repeatable) |
-| `--without` | `strings` | _none_ | Decline an addon by id without prompting (repeatable) |
-| `--addon` | `strings` | _none_ | Answer an addon explicitly as `id=value` (true/false, a choice value, or comma-separated values) |
-| `--build` | `bool` | `false` | Also realize build-scope doctor checks with `nix build` |
-| `--new` | `string` | _none_ | Scaffold a new repository in an absent or empty directory |
-| `--studio-url` | `string` | hosted Studio | Studio URL for the browser handoff |
-| `--agent-port` | `int` | agent default | Local agent port |
-| `--no-browser` | `bool` | `false` | Verify runtime without opening the browser |
-| `--no-runtime` | `bool` | `false` | Verify repository only |
-| `--agent-log` | `string` | _none_ | Private raw provider debug log; path must not exist |
-| `--experimental-agent` | `string` | _none_ | Experimental repository onboarding using `auto`, `codex`, `claude`, or `pi` |
-| `--agent-model` | `string` | _none_ | Pi API provider/model, saved for resume; requires an API key |
-| `--restart` | `bool` | `false` | Review a new agent onboarding plan; with `--tmp`, create a fresh repository |
+| Flag                   | Type      | Default       | Description                                                                                      |
+| ---------------------- | --------- | ------------- | ------------------------------------------------------------------------------------------------ |
+| `--yes, -y`            | `bool`    | `false`       | Skip confirmation and take every default answer                                                  |
+| `--json`               | `bool`    | `false`       | Print the plan as JSON and exit without applying                                                 |
+| `--dry-run`            | `bool`    | `false`       | Show the report and exit without applying                                                        |
+| `--only`               | `strings` | _none_        | Run only these reconcilers (repeatable)                                                          |
+| `--skip`               | `strings` | _none_        | Skip these reconcilers (repeatable)                                                              |
+| `--reconsider`         | `bool`    | `false`       | Re-offer addons that were declined at their current revision                                     |
+| `--force`              | `bool`    | `false`       | Overwrite existing scaffolding files and rewrite generated files                                 |
+| `--flake`              | `string`  | _none_        | Stackpanel flake reference used for scaffolding (default: github:darkmatter/stackpanel)          |
+| `--template`           | `string`  | `default`     | Scaffolding template name                                                                        |
+| `--tmp`                | `bool`    | `false`       | Create the project in a temporary git repository and print its path                              |
+| `--non-interactive`    | `bool`    | `false`       | Never prompt (same as `--yes`)                                                                   |
+| `--with`               | `strings` | _none_        | Accept an addon by id without prompting (repeatable)                                             |
+| `--without`            | `strings` | _none_        | Decline an addon by id without prompting (repeatable)                                            |
+| `--addon`              | `strings` | _none_        | Answer an addon explicitly as `id=value` (true/false, a choice value, or comma-separated values) |
+| `--build`              | `bool`    | `false`       | Also realize build-scope doctor checks with `nix build`                                          |
+| `--new`                | `string`  | _none_        | Scaffold a new repository in an absent or empty directory                                        |
+| `--studio-url`         | `string`  | hosted Studio | Studio URL for the browser handoff                                                               |
+| `--agent-port`         | `int`     | agent default | Local agent port                                                                                 |
+| `--no-browser`         | `bool`    | `false`       | Verify runtime without opening the browser                                                       |
+| `--no-runtime`         | `bool`    | `false`       | Verify repository only                                                                           |
+| `--agent-log`          | `string`  | _none_        | Private raw provider debug log; path must not exist                                              |
+| `--experimental-agent` | `string`  | _none_        | Experimental repository onboarding using `auto`, `codex`, `claude`, or `pi`                      |
+| `--agent-model`        | `string`  | _none_        | Pi API provider/model, saved for resume; requires an API key                                     |
+| `--restart`            | `bool`    | `false`       | Review a new agent onboarding plan; with `--tmp`, create a fresh repository                      |
 
 ## The discovery ledger
 
 `.stack/reconcile.json` records what the user has been shown at which revision:
 
 ```json
-{ "version": 1, "seen": { "playwright": { "revision": 1, "answer": false, "at": "2026-09-04T01:22:11Z" } } }
+{
+  "version": 1,
+  "seen": { "playwright": { "revision": 1, "answer": false, "at": "2026-09-04T01:22:11Z" } }
+}
 ```
 
 An offer is shown again only when its author bumps `revision`, or with `--reconsider`. No decisions means no ledger write. If `.stack/reconcile.json` changes between discovery and save, setup refuses to overwrite it; rerun setup to review the current state.
@@ -329,9 +329,9 @@ An offer is shown again only when its author bumps `revision`, or with `--recons
 
 These flags are inherited from parent commands.
 
-| Flag | Type | Default | Description |
-|------|------|---------|-------------|
-| `--daemon, -d` | `bool` | `false` | Run in daemon mode (no TUI, for background processes) |
-| `--no-color` | `bool` | `false` | Disable color output |
-| `--no-tui` | `bool` | `false` | Disable interactive TUI mode |
-| `--verbose, -v` | `bool` | `false` | Enable verbose output |
+| Flag            | Type   | Default | Description                                           |
+| --------------- | ------ | ------- | ----------------------------------------------------- |
+| `--daemon, -d`  | `bool` | `false` | Run in daemon mode (no TUI, for background processes) |
+| `--no-color`    | `bool` | `false` | Disable color output                                  |
+| `--no-tui`      | `bool` | `false` | Disable interactive TUI mode                          |
+| `--verbose, -v` | `bool` | `false` | Enable verbose output                                 |
