@@ -258,7 +258,11 @@ let
       # other services that reference the port env var still work.
       usePortless = cmdName == "dev" && portlessCfg.enable && (appCfg.domain or null) != null;
       appPort = cfg.appsComputed.${appName}.port;
-      portlessName = "${appCfg.domain}.${portlessCfg.project-name or portsCfg.project-name}";
+      portlessName =
+        let
+          base = portlessCfg.project-name or portsCfg.project-name;
+        in
+        if appCfg.domain == "@" || appCfg.domain == "" then base else "${appCfg.domain}.${base}";
       execLine =
         if usePortless then
           "exec portless ${portlessName} --app-port ${toString appPort} ${cmdCfg.command}"

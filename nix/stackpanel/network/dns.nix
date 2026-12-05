@@ -34,7 +34,7 @@ let
 
   # Collect all domains from apps that have a domain configured
   appDomains = lib.pipe appsCfg [
-    (lib.filterAttrs (_: app: (app.domain or null) != null))
+    (lib.filterAttrs (_: app: (app.domain or null) != null && app.domain != "@" && app.domain != ""))
     (lib.mapAttrsToList (_: app: app.domain))
   ];
 

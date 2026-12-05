@@ -278,7 +278,11 @@ let
       # the portless proxy so that HTTPS termination happens automatically.
       usePortless = portlessCfg.enable && (app.domain or null) != null;
       appPort = sp.appsComputed.${name}.port;
-      portlessName = "${app.domain}.${portlessCfg.project-name or sp.ports.project-name or "default"}";
+      portlessName =
+        let
+          base = portlessCfg.project-name or sp.ports.project-name or "default";
+        in
+        if app.domain == "@" || app.domain == "" then base else "${app.domain}.${base}";
       devScript =
         if usePortless then
           "portless ${portlessName} --app-port ${toString appPort} bun run --hot ${bunCfg.mainPackage}"

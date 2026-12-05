@@ -366,8 +366,14 @@ let
           repo = repoKey;
           service = name;
         };
-        # Domain format: <app>.<project>.<tld> (e.g., web.myproject.localhost)
-        domain = if appCfg.domain != null then "${appCfg.domain}.${projectName}.${tld}" else null;
+        # Domain format: <project>.<tld> for apex ("@" / ""), or <app>.<project>.<tld>
+        domain =
+          if appCfg.domain == null then
+            null
+          else if appCfg.domain == "@" || appCfg.domain == "" then
+            "${projectName}.${tld}"
+          else
+            "${appCfg.domain}.${projectName}.${tld}";
         protocol = if appCfg.tls then "https" else "http";
         url = if domain != null then "${protocol}://${domain}" else null;
         inherit (appCfg) tooling;

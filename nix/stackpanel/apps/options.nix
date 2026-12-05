@@ -222,7 +222,11 @@ let
           repo = repoKey;
           service = appName;
         };
-        portlessName = "${appCfg.domain}.${portlessCfg.project-name or projectName}";
+        portlessName =
+          let
+            base = portlessCfg.project-name or projectName;
+          in
+          if appCfg.domain == "@" || appCfg.domain == "" then base else "${appCfg.domain}.${base}";
         execLine =
           if usePortless then
             "exec portless ${portlessName} --app-port ${toString appPort} ${exe} ${args} ${configArgs}"
@@ -284,8 +288,14 @@ let
           repo = repoKey;
           service = name;
         };
-        # Domain format: <app>.<project>.<tld> (e.g., web.myproject.localhost)
-        domain = if appCfg.domain != null then "${appCfg.domain}.${projectName}.${tld}" else null;
+        # Domain format: <project>.<tld> for apex ("@" / ""), or <app>.<project>.<tld>
+        domain =
+          if appCfg.domain == null then
+            null
+          else if appCfg.domain == "@" || appCfg.domain == "" then
+            "${projectName}.${tld}"
+          else
+            "${appCfg.domain}.${projectName}.${tld}";
         protocol = if appCfg.tls then "https" else "http";
         url = if domain != null then "${protocol}://${domain}" else null;
         inherit (appCfg) tooling;
