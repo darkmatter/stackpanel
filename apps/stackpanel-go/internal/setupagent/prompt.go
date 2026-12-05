@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/darkmatter/stackpanel/stackpanel-go/internal/reconcile"
+	"github.com/darkmatter/stackpanel/stackpanel-go/pkg/repomatch"
 )
 
 type Phase string
@@ -37,10 +38,12 @@ type SetupRequest struct {
 }
 
 type Plan struct {
-	Summary      string                 `json:"summary"`
-	Expectations reconcile.Expectations `json:"expectations"`
-	Services     []string               `json:"services,omitempty"`
-	Prepare      []PrepareCommand       `json:"prepare,omitempty"`
+	Summary         string                     `json:"summary"`
+	Expectations    reconcile.Expectations     `json:"expectations"`
+	Services        []string                   `json:"services,omitempty"`
+	Prepare         []PrepareCommand           `json:"prepare,omitempty"`
+	Profile         *repomatch.Profile         `json:"profile,omitempty"`
+	Recommendations []repomatch.Recommendation `json:"recommendations,omitempty"`
 }
 
 // PrepareCommand is a host step the user approves with the plan: dependency
@@ -256,10 +259,11 @@ Inspection rules:
   {"status":"needs_input","questions":[{"id":"framework","prompt":"Which framework?","kind":"single","options":["A","B"],"required":true}]}
   (kind: text, single, or multi; optional default: string array).
 - Otherwise return a plan:
-  {"status":"plan","plan":{"summary":"intended changes and files","services":[],"expectations":{"version":1,"config":[{"path":["enable"],"equals":true}]}}}
+  {"status":"plan","plan":{"summary":"intended changes and files","profile":{"languages":[],"frameworks":[],"tools":[],"services":[],"deployment":[]},"services":[],"expectations":{"version":1,"config":[{"path":["enable"],"equals":true}]}}}
 - If a valid plan cannot be established, return {"status":"blocked","summary":"reason"}.
 
 Plan requirements:
+- profile: list only technologies you directly observed in the repository (short canonical names such as ts, js, py, go, rust, nix, react, astro, nextjs, oxlint, playwright, postgres, redis, fly, terraform). The host deterministically matches modules and addons against profile.
 - New flakes: have nixpkgs and flake-parts follow stackpanel/nixpkgs and stackpanel/flake-parts unless the user requested other versions. Preserve deliberate pins in existing repositories.
 - services: only supported Stackpanel services from availableServices.
 - Leave expectations.commands, expectations.requiredChecks, and prepare empty; onboarding verifies only that nix develop succeeds cleanly.

@@ -11,14 +11,17 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"sort"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/darkmatter/stackpanel/stackpanel-go/internal/reconcile"
+	"github.com/darkmatter/stackpanel/stackpanel-go/internal/registry"
 	"github.com/darkmatter/stackpanel/stackpanel-go/internal/setupagent"
 	"github.com/darkmatter/stackpanel/stackpanel-go/internal/tui"
 	"github.com/darkmatter/stackpanel/stackpanel-go/pkg/nixeval"
+	"github.com/darkmatter/stackpanel/stackpanel-go/pkg/repomatch"
 	"github.com/darkmatter/stackpanel/stackpanel-go/pkg/services"
 	"github.com/spf13/cobra"
 )
@@ -189,6 +192,11 @@ func runAgentSetup(cmd *cobra.Command, opts setupFlags) (retErr error) {
 			if err != nil {
 				return err
 			}
+			if plan.Profile != nil {
+				normalized := repomatch.NormalizeProfile(*plan.Profile)
+				plan.Profile = &normalized
+				plan.Recommendations = matchSetupRecommendations(cmd.Context(), normalized, metadata.Addons)
+			}
 			state.Plan, state.Stage = plan, "review"
 			if err := state.save(); err != nil {
 				return err
@@ -284,6 +292,69 @@ func runAgentSetup(cmd *cobra.Command, opts setupFlags) (retErr error) {
 		}
 		return nil
 	}
+}
+
+func matchSetupRecommendations(ctx context.Context, profile repomatch.Profile, addons []nixeval.AddonSpec) []repomatch.Recommendation {
+	if profile.IsEmpty() {
+		return nil
+	}
+	catalog, err := registry.NewClient(nil, nil, nil).List(ctx)
+	if err != nil {
+		catalog, _ = registry.Snapshot()
+	}
+	return matchRecommendationsFromCatalog(profile, catalog, addons)
+}
+
+func matchRecommendationsFromCatalog(profile repomatch.Profile, catalog []registry.Module, addons []nixeval.AddonSpec) []repomatch.Recommendation {
+	if profile.IsEmpty() {
+		return nil
+	}
+	var recs []repomatch.Recommendation
+	for _, mod := range catalog {
+		matched, reasons := repomatch.Evaluate(mod.EffectiveMatcher(), profile)
+		if !matched {
+			continue
+		}
+		rec := repomatch.Recommendation{
+			ID:          mod.ID,
+			Kind:        "module",
+			Name:        mod.Name,
+			Description: mod.Description,
+			Reasons:     reasons,
+		}
+		for _, v := range mod.Versions {
+			if v.Version == mod.LatestVersion {
+				rec.FlakeURL = v.FlakeURL
+				rec.FlakePath = v.FlakePath
+				rec.FollowsNixpkgs = v.FollowsNixpkgs
+				break
+			}
+		}
+		recs = append(recs, rec)
+	}
+	for _, addon := range addons {
+		if addon.Match == nil {
+			continue
+		}
+		matched, reasons := repomatch.Evaluate(*addon.Match, profile)
+		if !matched {
+			continue
+		}
+		recs = append(recs, repomatch.Recommendation{
+			ID:          addon.ID,
+			Kind:        "addon",
+			Name:        addon.Question.Label,
+			Description: addon.Question.Description,
+			Reasons:     reasons,
+		})
+	}
+	sort.Slice(recs, func(i, j int) bool {
+		if recs[i].Kind != recs[j].Kind {
+			return recs[i].Kind < recs[j].Kind
+		}
+		return recs[i].ID < recs[j].ID
+	})
+	return recs
 }
 
 func verifyAgentSetup(ctx context.Context, root, work string, ui *tui.SetupUI, debug io.Writer) error {

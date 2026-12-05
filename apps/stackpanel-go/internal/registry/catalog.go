@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/darkmatter/stackpanel/stackpanel-go/pkg/repomatch"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
@@ -26,22 +27,48 @@ type Catalog struct {
 }
 
 type Module struct {
-	ID            string    `json:"id"`
-	Slug          string    `json:"slug"`
-	Name          string    `json:"name"`
-	Description   string    `json:"description"`
-	Category      string    `json:"category"`
-	Icon          string    `json:"icon"`
-	Author        string    `json:"author"`
-	Tier          string    `json:"tier"`
-	LatestVersion string    `json:"latestVersion"`
-	Versions      []Version `json:"versions"`
-	Features      []string  `json:"features"`
-	UISlots       []string  `json:"uiSlots"`
-	Tags          []string  `json:"tags,omitempty"`
-	ReadmeURL     string    `json:"readmeUrl,omitempty"`
-	Homepage      string    `json:"homepage,omitempty"`
+	ID            string             `json:"id"`
+	Slug          string             `json:"slug"`
+	Name          string             `json:"name"`
+	Description   string             `json:"description"`
+	Category      string             `json:"category"`
+	Icon          string             `json:"icon"`
+	Author        string             `json:"author"`
+	Tier          string             `json:"tier"`
+	LatestVersion string             `json:"latestVersion"`
+	Versions      []Version          `json:"versions"`
+	Features      []string           `json:"features"`
+	UISlots       []string           `json:"uiSlots"`
+	Tags          []string           `json:"tags,omitempty"`
+	ReadmeURL     string             `json:"readmeUrl,omitempty"`
+	Homepage      string             `json:"homepage,omitempty"`
+	Match         *repomatch.Matcher `json:"match,omitempty"`
 	source        string
+}
+
+// EffectiveMatcher returns the module's explicit matcher when declared by its
+// author, or a deterministic default derived from its category and slug.
+func (m Module) EffectiveMatcher() repomatch.Matcher {
+	if m.Match != nil {
+		return *m.Match
+	}
+	switch strings.ToLower(strings.TrimSpace(m.Category)) {
+	case "language":
+		return repomatch.Matcher{Languages: []string{m.Slug}}
+	case "framework":
+		return repomatch.Matcher{Frameworks: []string{m.Slug}}
+	case "testing", "tooling":
+		return repomatch.Matcher{Tools: []string{m.Slug}}
+	case "deployment":
+		return repomatch.Matcher{Deployment: []string{m.Slug}}
+	default:
+		return repomatch.Matcher{}
+	}
+}
+
+// Snapshot decodes the embedded official registry catalog without network I/O.
+func Snapshot() ([]Module, error) {
+	return decodeCatalog(snapshot)
 }
 
 type Version struct {

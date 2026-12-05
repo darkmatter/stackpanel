@@ -81,6 +81,7 @@ let
       ui ? null,
       packages ? [ ],
       adoption ? null,
+      match ? null,
       config ? _: { },
     }@spec:
     args:
@@ -148,6 +149,7 @@ let
               flakeInputs
               enablePath
               configPath
+              match
               ;
             features =
               lib.optionalAttrs (spec ? packages) { packages = true; }

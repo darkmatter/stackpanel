@@ -335,6 +335,10 @@ let
             This links to stackpanel.doctor.<name>.
           '';
         };
+
+        match =
+          (import ../match.nix { inherit lib; }).mkMatchOption
+            "Deterministic relevance matcher evaluated against the agent's detected repository profile.";
       };
     }
   );

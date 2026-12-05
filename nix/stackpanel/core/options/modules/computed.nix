@@ -65,6 +65,7 @@ let
       configSchema
       apps
       healthcheckModule
+      match
       ;
     actions = lib.mapAttrs (_: actionMetadata) mod.actions;
     missingFlakeInputs = builtins.filter (input: !(builtins.hasAttr input.name inputs)) mod.flakeInputs;

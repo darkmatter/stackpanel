@@ -26,6 +26,7 @@
 }:
 let
   cfg = config.stackpanel;
+  inherit (import ./match.nix { inherit lib; }) mkMatchOption;
 
   choiceType = lib.types.submodule {
     options = {
@@ -97,6 +98,12 @@ let
         type = lib.types.listOf choiceType;
         default = [ ];
         description = "Choices for select / multiselect questions.";
+        example = [
+          {
+            value = "vscode";
+            label = "VS Code";
+          }
+        ];
       };
     };
   };
@@ -125,6 +132,11 @@ let
         question = lib.mkOption {
           type = questionType;
           description = "The prompt presented by `stack setup`.";
+          example = {
+            type = "bool";
+            label = "Add Playwright end-to-end testing?";
+            default = false;
+          };
         };
 
         config = lib.mkOption {
@@ -147,6 +159,8 @@ let
           description = "Module that contributed this offer (set by mkModule's `adoption`). Null for flake-level addons.";
           example = "playwright";
         };
+
+        match = mkMatchOption "Deterministic relevance matcher evaluated against the agent's detected repository profile.";
       };
     }
   );
@@ -157,6 +171,7 @@ let
       revision
       config
       module
+      match
       ;
     question = {
       inherit (a.question)

@@ -12,8 +12,16 @@
   "$defs": {
     "text": { "type": "string", "minLength": 1 },
     "slug": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$" },
-    "texts": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/text" } },
-    "httpUrl": { "type": "string", "format": "uri", "pattern": "^https?://[^/@?#\\s]+([/?][^#\\s]*)?$" },
+    "texts": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/text" }
+    },
+    "httpUrl": {
+      "type": "string",
+      "format": "uri",
+      "pattern": "^https?://[^/@?#\\s]+([/?][^#\\s]*)?$"
+    },
     "flakeUrl": {
       "type": "string",
       "description": "Remote Nix flake reference, not a local path or Nix expression",
@@ -41,14 +49,30 @@
         "ref": { "$ref": "#/$defs/ref" },
         "rev": { "type": "string", "pattern": "^([a-fA-F0-9]{40}|[a-fA-F0-9]{64})$" },
         "followsNixpkgs": { "type": "boolean" },
-        "flakePath": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(\\.[A-Za-z_][A-Za-z0-9_-]*)*$" },
+        "flakePath": {
+          "type": "string",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(\\.[A-Za-z_][A-Za-z0-9_-]*)*$"
+        },
         "flakeInputs": { "type": "array", "items": { "$ref": "#/$defs/flakeInput" } }
       }
     },
     "module": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "slug", "name", "description", "category", "icon", "author", "tier", "latestVersion", "versions", "features", "uiSlots"],
+      "required": [
+        "id",
+        "slug",
+        "name",
+        "description",
+        "category",
+        "icon",
+        "author",
+        "tier",
+        "latestVersion",
+        "versions",
+        "features",
+        "uiSlots"
+      ],
       "properties": {
         "id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$" },
         "slug": { "$ref": "#/$defs/slug" },
@@ -59,12 +83,40 @@
         "author": { "$ref": "#/$defs/text" },
         "tier": { "enum": ["official", "verified", "community"] },
         "latestVersion": { "$ref": "#/$defs/text" },
-        "versions": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/version" } },
+        "versions": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/version" }
+        },
         "features": { "$ref": "#/$defs/texts" },
         "uiSlots": { "$ref": "#/$defs/texts" },
         "tags": { "$ref": "#/$defs/texts" },
         "readmeUrl": { "$ref": "#/$defs/httpUrl" },
-        "homepage": { "$ref": "#/$defs/httpUrl" }
+        "homepage": { "$ref": "#/$defs/httpUrl" },
+        "match": {
+          "type": "object",
+          "additionalProperties": false,
+          "examples": [{ "languages": ["ts", "py"], "tools": ["playwright"] }],
+          "properties": {
+            "languages": { "$ref": "#/$defs/texts", "examples": [["ts", "py"]] },
+            "frameworks": {
+              "$ref": "#/$defs/texts",
+              "examples": [["nextjs", "astro"]]
+            },
+            "tools": {
+              "$ref": "#/$defs/texts",
+              "examples": [["oxlint", "playwright"]]
+            },
+            "services": {
+              "$ref": "#/$defs/texts",
+              "examples": [["postgres", "redis"]]
+            },
+            "deployment": {
+              "$ref": "#/$defs/texts",
+              "examples": [["fly", "terraform"]]
+            }
+          }
+        }
       }
     }
   }

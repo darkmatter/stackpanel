@@ -12,8 +12,75 @@ import (
 	"testing"
 
 	"github.com/darkmatter/stackpanel/stackpanel-go/internal/reconcile"
+	"github.com/darkmatter/stackpanel/stackpanel-go/internal/registry"
+	"github.com/darkmatter/stackpanel/stackpanel-go/pkg/nixeval"
+	"github.com/darkmatter/stackpanel/stackpanel-go/pkg/repomatch"
 	"github.com/spf13/cobra"
 )
+
+func TestMatchRecommendationsFromCatalogIsDeterministic(t *testing.T) {
+	catalog, err := registry.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Add a custom module with an explicit multi-language matcher.
+	catalog = append(catalog, registry.Module{
+		ID:            "custom-lint",
+		Slug:          "custom-lint",
+		Name:          "Custom Lint",
+		Description:   "Linting for TS and Python",
+		Category:      "tooling",
+		LatestVersion: "1.0.0",
+		Versions: []registry.Version{{
+			Version:        "1.0.0",
+			FlakeURL:       "github:example/custom-lint",
+			FollowsNixpkgs: true,
+			FlakePath:      "stackpanelModules.default",
+		}},
+		Match: &repomatch.Matcher{Languages: []string{"ts", "py"}},
+	})
+	addons := []nixeval.AddonSpec{
+		{
+			ID:       "typed-addon",
+			Question: nixeval.AddonQuestion{Type: "bool", Label: "Enable typed addon?"},
+			Match:    &repomatch.Matcher{Languages: []string{"ts", "py"}},
+		},
+		{
+			ID:       "rust-only-addon",
+			Question: nixeval.AddonQuestion{Type: "bool", Label: "Enable Rust addon?"},
+			Match:    &repomatch.Matcher{Languages: []string{"rust"}},
+		},
+		{
+			ID:       "unmatched-addon",
+			Question: nixeval.AddonQuestion{Type: "bool", Label: "No matcher"},
+		},
+	}
+
+	profile := repomatch.NormalizeProfile(repomatch.Profile{
+		Languages:  []string{"TypeScript", "Python"},
+		Frameworks: []string{"Astro"},
+		Tools:      []string{"oxlint"},
+		Deployment: []string{"fly.io"},
+	})
+	recs := matchRecommendationsFromCatalog(profile, catalog, addons)
+	byID := make(map[string]repomatch.Recommendation, len(recs))
+	for _, r := range recs {
+		byID[r.ID] = r
+	}
+	for _, want := range []string{"typed-addon", "astro", "custom-lint", "fly", "oxlint", "python"} {
+		if _, ok := byID[want]; !ok {
+			t.Errorf("expected deterministic match %q, got %+v", want, recs)
+		}
+	}
+	for _, unwanted := range []string{"rust", "rust-only-addon", "unmatched-addon", "playwright"} {
+		if _, ok := byID[unwanted]; ok {
+			t.Errorf("unexpected match %q: %+v", unwanted, byID[unwanted])
+		}
+	}
+	if got := byID["custom-lint"].FlakeURL; got != "github:example/custom-lint" {
+		t.Errorf("missing latest version flakeUrl on custom-lint: %q", got)
+	}
+}
 
 func TestFreshSetupEnvironment(t *testing.T) {
 	env := freshSetupEnvironment([]string{

@@ -136,13 +136,36 @@ func renderSetupPlan(plan *setupagent.Plan, opts setupFlags) string {
 			fmt.Fprintf(&s, "  %s · %s\n    %s\n", c.ID, c.Dir, setupCommandLabel(c.Argv))
 		}
 	}
+	if plan.Profile != nil && !plan.Profile.IsEmpty() {
+		s.WriteString("\nDetected profile\n")
+		for _, row := range []struct {
+			label  string
+			values []string
+		}{
+			{"Languages", plan.Profile.Languages},
+			{"Frameworks", plan.Profile.Frameworks},
+			{"Tools", plan.Profile.Tools},
+			{"Services", plan.Profile.Services},
+			{"Deployment", plan.Profile.Deployment},
+		} {
+			if len(row.values) > 0 {
+				fmt.Fprintf(&s, "  %s: %s\n", row.label, strings.Join(row.values, ", "))
+			}
+		}
+	}
+	if len(plan.Recommendations) > 0 {
+		s.WriteString("\nMatched modules & addons\n")
+		for _, rec := range plan.Recommendations {
+			fmt.Fprintf(&s, "  %s (%s) · %s\n", rec.ID, rec.Kind, strings.Join(rec.Reasons, ", "))
+		}
+	}
 	if len(plan.Services) > 0 {
 		s.WriteString("\nServices\n")
 		for _, service := range plan.Services {
 			fmt.Fprintf(&s, "  %s\n", service)
 		}
 	}
-	s.WriteString("\nVerification\n  Doctor checks the agreed repository setup.\n")
+	s.WriteString("\nVerification\n  nix develop verifies the agreed repository setup.\n")
 	for _, id := range plan.Expectations.RequiredChecks {
 		fmt.Fprintf(&s, "  Required check: %s\n", id)
 	}

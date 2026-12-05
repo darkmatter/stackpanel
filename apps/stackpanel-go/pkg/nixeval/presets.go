@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/darkmatter/stackpanel/stackpanel-go/pkg/repomatch"
 	"github.com/darkmatter/stackpanel/stackpanel-go/pkg/userconfig"
 )
 
@@ -146,11 +147,12 @@ type AddonQuestion struct {
 //
 // There is deliberately no files payload: anything worth shipping is a module.
 type AddonSpec struct {
-	ID       string         `json:"id"`
-	Revision int            `json:"revision,omitempty"`
-	Module   string         `json:"module,omitempty"`
-	Question AddonQuestion  `json:"question"`
-	Config   map[string]any `json:"config,omitempty"`
+	ID       string             `json:"id"`
+	Revision int                `json:"revision,omitempty"`
+	Module   string             `json:"module,omitempty"`
+	Question AddonQuestion      `json:"question"`
+	Config   map[string]any     `json:"config,omitempty"`
+	Match    *repomatch.Matcher `json:"match,omitempty"`
 }
 
 // InitAddonsFlakeAttr returns the flake attribute that exposes the addon
