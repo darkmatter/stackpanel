@@ -521,10 +521,10 @@ func deployAlchemy(
 }
 
 // findAlchemyEntrypoint searches common locations for the Alchemy deploy
-// script. Projects place it under apps/<name>/ or an infra/ subdirectory.
-// Falls back to the app-specific path so the error message from bun is clear.
+// script, preferring a unified root alchemy.run.ts when present.
 func findAlchemyEntrypoint(appName string) string {
 	candidates := []string{
+		"alchemy.run.ts",
 		fmt.Sprintf("apps/%s/alchemy.run.ts", appName),
 		fmt.Sprintf("apps/%s/infra/alchemy.ts", appName),
 		"infra/alchemy.ts",
@@ -534,7 +534,7 @@ func findAlchemyEntrypoint(appName string) string {
 			return c
 		}
 	}
-	return fmt.Sprintf("apps/%s/alchemy.run.ts", appName)
+	return "alchemy.run.ts"
 }
 
 func runExternalCommand(

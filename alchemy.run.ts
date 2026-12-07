@@ -1,9 +1,5 @@
 import * as Cloudflare from "@alchemy.run/cloudflare";
-import {
-  loadDeployEnv,
-  resolveDeployStage,
-  selectStateBackend,
-} from "@stackpanel/infra/lib/deploy";
+import { loadDeployEnv, resolveDeployStage } from "@stackpanel/infra/lib/deploy";
 import { NeonProject, neonProviders } from "@stackpanel/infra/resources/neon";
 import * as Alchemy from "alchemy";
 import * as Output from "alchemy/Output";
@@ -149,9 +145,7 @@ export default Alchemy.Stack(
   PROJECT,
   {
     providers,
-    // Local dev uses filesystem state; CI previews/staging/prod use the shared
-    // Cloudflare-hosted state store so destroy jobs see current resource IDs.
-    state: selectStateBackend(deployStage),
+    state: Cloudflare.state(),
   },
   program,
 );
