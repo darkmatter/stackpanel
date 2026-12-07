@@ -8,3 +8,6 @@
 
 ## 2026-12-07 commit proposal (alchemy consolidation)
 - Agent proposed a single refactor(infra) commit; staged set also has an unrelated flake.lock bump (6 inputs), the nodejs_22 removal in .stack/config.nix, and the advisor log. deploy-docs.yaml was renamed to deploy.yaml. Summary was past tense again. Advised split_commit plus a lowercase imperative summary.
+
+## 2026-12-07 commit proposal (root alchemy entrypoint, follow-up)
+- Split (code vs advisor log) fine. Commit 1 typed refactor but swaps selectStateBackend(stage) -> Cloudflare.state() for all stages: local dev loses filesystem state (behavior change). selectStateBackend in packages/infra/src/lib/deploy.ts now has no callers. Advised noting both in details.
