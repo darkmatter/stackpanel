@@ -6,6 +6,7 @@
       "name": "stackpanel",
       "dependencies": {
         "@alchemy.run/cloudflare": "catalog:",
+        "@alchemy.run/frontend-frameworks": "catalog:",
         "@effect/platform-bun": "catalog:",
         "@effect/platform-node": "catalog:",
         "@intellectronica/ruler": "^0.3.46",
@@ -20,6 +21,7 @@
         "@effect/language-service": "^0.87.5",
         "@gen/config": "workspace:*",
         "@gen/env": "workspace:*",
+        "@stackpanel/infra": "workspace:*",
         "@types/bun": "^1.4.4",
         "@types/node": "^22.20.5",
         "alchemy": "catalog:",

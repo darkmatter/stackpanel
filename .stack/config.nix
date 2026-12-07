@@ -707,7 +707,6 @@
     "git"
     "hcloud"
     "jq"
-    "nodejs_22"
     "nixd"
     "nixfmt"
     "oxfmt"

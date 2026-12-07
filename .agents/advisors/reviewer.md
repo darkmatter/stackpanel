@@ -1,2 +1,7 @@
 - 2026-11-07 CI-green task: root cause infra (arc-ubuntu image lacked node; gitops 2353f29 image build failed on curl timeout). Agent reran full image build, pushed empty commit e71f3eac to main; all 4 runs green via run_watch. No code written, nothing reinvented. Silent.
 - 2026-11-24 EnvLoadError: traced to Dependabot PR #74 deploy (no Actions secrets). Fix ef1d86d4 skips deploy/destroy when github.actor==dependabot[bot]; actionlint ok; main runs green except dynamic 'Dependabot Updates' (needs docker, arc-ubuntu has none; pre-existing, disclosed to user). Skipping beats exposing age key as Dependabot secret (malicious dep risk). Fix unverified on a real Dependabot run; disclosed. Silent.
+
+## 2026-12-05 commit proposal (repomatch + apex domain)
+- Split by file is clean: apex hunks isolated in apps/options.nix, core/options/apps.nix, app-commands, bun, dns, config.ts; addons.nix holds match + unrelated choice/question examples (minor).
+- Summaries use past tense/capitalized ("Added", "Fixed"); repo convention is lowercase imperative (`feat: add ...`). Advised.
+- Noted (not raised, out of scope for commit task): apex domain logic duplicated in apps/options.nix + core/options/apps.nix + 2 portlessName copies instead of nix/stackpanel/lib.

@@ -1,19 +1,21 @@
-name: Deploy Docs
+name: Deploy
 
 on:
   push:
     branches: [main, develop]
     paths:
+      - "alchemy.run.ts"
+      - "apps/web/**"
       - "apps/docs/**"
       - "packages/**"
       - "bun.lock"
       - "package.json"
-      - ".github/workflows/deploy-docs.yaml"
+      - ".github/workflows/deploy.yaml"
   pull_request:
     types: [opened, reopened, synchronize, closed]
     # No path filter: the closed event must always trigger destroy regardless
     # of which files changed. Deploy jobs are cheap to no-op when nothing
-    # relevant changed; a missed destroy leaks a CF Worker indefinitely.
+    # relevant changed; a missed destroy leaks CF Workers indefinitely.
   workflow_dispatch:
     inputs:
       stage:
@@ -22,7 +24,7 @@ on:
         type: string
 
 concurrency:
-  group: deploy-docs-${{ github.ref }}
+  group: deploy-${{ github.ref }}
   cancel-in-progress: false
 
 permissions:
@@ -33,6 +35,8 @@ permissions:
 env:
   CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
   CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+  CLOUDFLARE_ZONE_ID: ${{ secrets.CLOUDFLARE_ZONE_ID }}
+  NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
 
 jobs:
   stage:
@@ -73,64 +77,55 @@ jobs:
     # for its PRs cannot decrypt the app env; skip them.
     if: needs.stage.outputs.action == 'deploy' && github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
-    # Production/staging keep dedicated environments. PR stages share
-    # `docs-preview` so GitHub does not wait for approval of a brand-new
-    # `docs-pr-N` environment (that is why recent PR deploys sat in
-    # `action_required` and never ran).
     environment:
-      name: ${{ (needs.stage.outputs.stage == 'production' || needs.stage.outputs.stage == 'staging') && format('docs-{0}', needs.stage.outputs.stage) || 'docs-preview' }}
-      url: ${{ steps.deploy.outputs.url }}
+      name: ${{ (needs.stage.outputs.stage == 'production' || needs.stage.outputs.stage == 'staging') && needs.stage.outputs.stage || 'preview' }}
+      url: ${{ steps.deploy.outputs.web_url }}
     steps:
       - uses: actions/checkout@v7
       - name: Set up Bun
         uses: ./.github/actions/nix-bun
       - name: Install dependencies
         run: bun install --frozen-lockfile
+      # Stamp a commit SHA file inside each app root so CI runs invalidate
+      # content-hash memos even when a push only touches shared packages/**.
       - name: Stamp build info for memo invalidation
-        working-directory: apps/docs
         run: |
           set -euo pipefail
-          cat > .build-info <<EOF
+          for dir in apps/web apps/docs; do
+            cat > "$dir/.build-info" <<EOF
           sha=${{ github.sha }}
           ref=${{ github.ref }}
           event=${{ github.event_name }}
           run_id=${{ github.run_id }}
           EOF
+          done
       - name: Deploy
         id: deploy
-        working-directory: apps/docs
         env:
           STAGE: ${{ needs.stage.outputs.stage }}
-          # SOPS AGE key used by `loadAppEnv` (sops-age) to decrypt the
-          # generated per-app payloads. `production` uses the prod key;
-          # everything else (staging, pr-*, dev) uses the dev key.
           # All stages encrypt with the github_actions age recipient
-          # (SECRETS_AGE_KEY_DEV's pubkey). The previous prod/dev split
-          # was stale — SECRETS_AGE_KEY_PROD's pubkey isn't on the prod
-          # payloads, so production deploys failed at decrypt time.
+          # (SECRETS_AGE_KEY_DEV's pubkey).
           SOPS_AGE_KEY: ${{ secrets.SECRETS_AGE_KEY_DEV }}
+          ALCHEMY: "1"
         run: |
           set -euo pipefail
-          # --adopt: resources use stable physical names (stackpanel-docs-<stage>),
-          # so if state is ever lost/reset the deploy re-imports the existing
-          # cloud resources instead of failing or duplicating them.
-          # Website.Nextjs builds OpenNext itself; do not pre-run wrangler.
-          bunx alchemy deploy --stage "$STAGE" --yes --adopt
-          # Stack output is JSON; deploy's human-readable quotes vary by CLI.
-          url="$(ALCHEMY_LOG_LEVEL=error bunx alchemy state read "stackpanel-docs/$STAGE/output" |
-            jq -er '.url | strings | select(test("^https://[A-Za-z0-9.-]+/?\\z")) | rtrimstr("/")')"
-          echo "url=$url" >> "$GITHUB_OUTPUT"
-          echo "Deployed $url"
-      - name: Smoke check
+          # --adopt: resources use stable physical names (stackpanel-web-<stage>,
+          # stackpanel-docs-<stage>), so if state is ever lost/reset or migrated
+          # from per-app stacks, deploy re-imports the existing cloud resources.
+          bunx alchemy deploy ./alchemy.run.ts --stage "$STAGE" --yes --adopt
+          output="$(ALCHEMY_LOG_LEVEL=error bunx alchemy state read "stackpanel/$STAGE/output")"
+          web_url="$(printf '%s' "$output" | jq -er '.webUrl | strings | select(test("^https://[A-Za-z0-9.-]+/?\\z")) | rtrimstr("/")')"
+          docs_url="$(printf '%s' "$output" | jq -er '.docsUrl | strings | select(test("^https://[A-Za-z0-9.-]+/?\\z")) | rtrimstr("/")')"
+          echo "web_url=$web_url" >> "$GITHUB_OUTPUT"
+          echo "docs_url=$docs_url" >> "$GITHUB_OUTPUT"
+          echo "Deployed web: $web_url"
+          echo "Deployed docs: $docs_url"
+      - name: Smoke check docs
         env:
-          URL: ${{ steps.deploy.outputs.url }}
+          URL: ${{ steps.deploy.outputs.docs_url }}
           STAGE: ${{ needs.stage.outputs.stage }}
         run: |
           set -euo pipefail
-          # Production custom domains sit behind Bot Fight; GitHub Actions
-          # egress is challenged (403 "Just a moment") without a browser UA,
-          # and sometimes even with one. PR previews use workers.dev and
-          # return 200 to curl. Fall back to the stable worker hostname.
           UA='Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
           get() {
             local base="$1"
@@ -160,13 +155,15 @@ jobs:
           }
           smoke /
           smoke /docs/quick-start
-      - name: Comment preview URL on PR
+      - name: Comment preview URLs on PR
         if: github.event_name == 'pull_request'
         uses: marocchino/sticky-pull-request-comment@v3
         with:
-          header: preview-docs
+          header: preview-stackpanel
           message: |
-            Docs preview deployed to `${{ needs.stage.outputs.stage }}`: ${{ steps.deploy.outputs.url }}
+            Preview deployed to `${{ needs.stage.outputs.stage }}`:
+            - Web: ${{ steps.deploy.outputs.web_url }}
+            - Docs: ${{ steps.deploy.outputs.docs_url }}
 
   destroy:
     needs: stage
@@ -182,17 +179,15 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
       - name: Destroy PR preview
-        working-directory: apps/docs
         env:
           STAGE: ${{ needs.stage.outputs.stage }}
-          # PR previews always use the dev key.
           SOPS_AGE_KEY: ${{ secrets.SECRETS_AGE_KEY_DEV }}
         run: |
           set -euo pipefail
-          bunx alchemy destroy --stage "$STAGE" --yes
+          bunx alchemy destroy ./alchemy.run.ts --stage "$STAGE" --yes
       - name: Mark preview comment as torn down
         uses: marocchino/sticky-pull-request-comment@v3
         with:
-          header: preview-docs
+          header: preview-stackpanel
           message: |
-            Docs preview `${{ needs.stage.outputs.stage }}` has been destroyed.
+            Preview `${{ needs.stage.outputs.stage }}` has been destroyed.
