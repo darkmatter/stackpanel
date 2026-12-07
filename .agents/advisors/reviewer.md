@@ -5,3 +5,6 @@
 - Split by file is clean: apex hunks isolated in apps/options.nix, core/options/apps.nix, app-commands, bun, dns, config.ts; addons.nix holds match + unrelated choice/question examples (minor).
 - Summaries use past tense/capitalized ("Added", "Fixed"); repo convention is lowercase imperative (`feat: add ...`). Advised.
 - Noted (not raised, out of scope for commit task): apex domain logic duplicated in apps/options.nix + core/options/apps.nix + 2 portlessName copies instead of nix/stackpanel/lib.
+
+## 2026-12-07 commit proposal (alchemy consolidation)
+- Agent proposed a single refactor(infra) commit; staged set also has an unrelated flake.lock bump (6 inputs), the nodejs_22 removal in .stack/config.nix, and the advisor log. deploy-docs.yaml was renamed to deploy.yaml. Summary was past tense again. Advised split_commit plus a lowercase imperative summary.
