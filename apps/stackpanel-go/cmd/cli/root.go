@@ -120,6 +120,7 @@ func init() {
 				"hook":    true,
 				"setup":   true,
 				"doctor":  true,
+				"update":  true,
 			}
 
 			if !skipCommands[cmd.Name()] {

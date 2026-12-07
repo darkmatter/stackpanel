@@ -697,7 +697,7 @@ func CheckForUpdates(currentVersion string) *UpdateInfo {
 			return &UpdateInfo{
 				CurrentVersion: currentVersion,
 				LatestVersion:  latestVersion,
-				UpdateCommand:  "nix flake update",
+				UpdateCommand:  "stack update",
 			}
 		}
 	}

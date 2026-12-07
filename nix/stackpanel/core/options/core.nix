@@ -392,6 +392,12 @@
         default = true;
         example = false;
       };
+      update-check = lib.mkOption {
+        description = "Check for available flake input and Stackpanel updates on direnv entry and print a notice when updates exist.";
+        type = lib.types.bool;
+        default = true;
+        example = false;
+      };
     };
 
     git-hooks = lib.mkOption {

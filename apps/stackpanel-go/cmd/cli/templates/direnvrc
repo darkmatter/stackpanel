@@ -37,6 +37,17 @@ _stackpanel_preflight() {
   export STACK_DIRENVRC_ROLLING_UPGRADE=0
 }
 
+_stackpanel_check_updates() {
+  if [[ -n "${__STACKPANEL_UPDATE_NOTICED:-}" || "${STACKPANEL_NO_UPDATE_CHECK:-}" == "1" ]]; then
+    return 0
+  fi
+  local stack_bin="${STACK_BIN:-$(command -v stack 2>/dev/null || true)}"
+  if [[ -n "$stack_bin" ]]; then
+    "$stack_bin" update --check --notice --project-root "${STACKPANEL_ROOT:-$PWD}" || true
+    __STACKPANEL_UPDATE_NOTICED=1
+  fi
+}
+
 _NIX_DIRENV_LOG_PREFIX="nix-direnv: "
 
 _nix_direnv_info() {
@@ -414,6 +425,7 @@ use_flake() {
   # isn't compared to itself for the up-to-date check.
   watch_file "$profile_rc"
   _nix_import_env "$profile_rc"
+  _stackpanel_check_updates
 }
 
 use_nix() {
@@ -605,4 +617,5 @@ use_nix() {
   # isn't compared to itself for the up-to-date check.
   watch_file "$profile_rc"
   _nix_import_env "$profile_rc"
+  _stackpanel_check_updates
 }

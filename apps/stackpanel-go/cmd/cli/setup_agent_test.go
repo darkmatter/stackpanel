@@ -177,8 +177,46 @@ fi
 		t.TempDir(),
 		setupFlags{flake: "git+file:///local/framework"},
 	)
-	if err != nil || request.FlakeRef != "git+file:///local/framework?rev=committed" {
-		t.Fatalf("committed local source was not retained: %+v %v", request, err)
+	if err != nil {
+		t.Fatalf("committed local source failed: %v", err)
+	}
+	if request.FlakeRef != "git+file:///local/framework" {
+		t.Fatalf("FlakeRef should stay unpinned for flake.nix, got %q", request.FlakeRef)
+	}
+	if request.InspectionRef != "git+file:///local/framework?rev=committed" {
+		t.Fatalf("InspectionRef should retain immutable rev, got %q", request.InspectionRef)
+	}
+}
+
+func TestPrepareSetupRequestDoesNotPinStackpanelInFlakeRef(t *testing.T) {
+	bin := t.TempDir()
+	script := `#!/bin/sh
+if [ "$1" = flake ]; then
+  printf '%s\n' '{"url":"github:darkmatter/stackpanel/3c58edf17d676db629faf4419d1057c47239e508","locked":{"rev":"3c58edf17d676db629faf4419d1057c47239e508"}}'
+else
+  test "$3" = --no-write-lock-file || exit 1
+  case "$4" in
+    'github:darkmatter/stackpanel/3c58edf17d676db629faf4419d1057c47239e508#lib.initTemplates.default') printf '%s\n' '{"flake.nix":"template"}' ;;
+    'github:darkmatter/stackpanel/3c58edf17d676db629faf4419d1057c47239e508#lib.initAddons') printf '%s\n' '{}' ;;
+    *) echo "unexpected inspection ref: $4" >&2; exit 1 ;;
+  esac
+fi
+`
+	if err := os.WriteFile(filepath.Join(bin, "nix"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("STACKPANEL_FLAKE", "")
+	request, err := prepareSetupRequest(context.Background(), t.TempDir(), setupFlags{})
+	if err != nil {
+		t.Fatalf("prepareSetupRequest failed: %v", err)
+	}
+	if request.FlakeRef != defaultStackpanelFlake {
+		t.Fatalf("FlakeRef = %q, want unpinned %q", request.FlakeRef, defaultStackpanelFlake)
+	}
+	wantInspect := "github:darkmatter/stackpanel/3c58edf17d676db629faf4419d1057c47239e508"
+	if request.InspectionRef != wantInspect {
+		t.Fatalf("InspectionRef = %q, want pinned %q", request.InspectionRef, wantInspect)
 	}
 }
 

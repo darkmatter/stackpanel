@@ -244,7 +244,13 @@ in
           ${pkgs.coreutils}/bin/ln -sfnT -- ${proxyPortsFile} .stack/profile/module-proxy-ports.json
         )
       ''
-    ];
+    ]
+    ++ lib.optional (cfg.direnv.update-check or true) ''
+      if [[ -n "''${DIRENV_IN_ENVRC:-}" && -z "''${__STACKPANEL_UPDATE_NOTICED:-}" && "''${STACKPANEL_NO_UPDATE_CHECK:-}" != "1" ]]; then
+        ${stackpanel-cli}/bin/stack update --check --notice --project-root "''${STACKPANEL_ROOT:-$PWD}" || true
+        __STACKPANEL_UPDATE_NOTICED=1
+      fi
+    '';
 
     # Export paths for other tools
     stackpanel.devshell.env = {

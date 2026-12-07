@@ -280,7 +280,7 @@ Setup rules:
 - Implement the frozen plan. Missing template scaffold files have already been written; integrate with existing flake and repository configuration instead of replacing it wholesale.
 - Do not touch .envrc (host-owned); if changing it is required, return blocked.
 - Do not invoke stack setup, nix, direnv, or enter a devshell. Do not create or edit flake.lock yourself. After you finish, the host marks untracked files with git add -N, locks the flake, and verifies with nix develop.
-- Set inputs.stackpanel to the supplied flake reference (never a /nix/store path). For new flakes, follow stackpanel/nixpkgs and stackpanel/flake-parts. Keep only options needed by this repository from template examples.
+- Set inputs.stackpanel to the supplied flake reference (never a /nix/store path and do not hardcode a commit revision; let flake.lock pin the revision). For new flakes, follow stackpanel/nixpkgs and stackpanel/flake-parts. Keep only options needed by this repository from template examples.
 - Edit .stack/config.nix and .stack/data; never manually edit .stack/gen or packages/gen/env/src.
 - Return {"status":"complete","summary":"changes made"}, {"status":"blocked","summary":"reason"}, or {"status":"needs_input","questions":[...]} (answers cannot change the frozen plan).
 `)

@@ -474,7 +474,12 @@ func prepareSetupRequest(ctx context.Context, root string, opts setupFlags) (set
 	if err := json.Unmarshal(data, &resolved); err != nil {
 		return request, fmt.Errorf("read flake metadata: %w", err)
 	}
-	request.FlakeRef = resolved.URL
+	// Keep FlakeRef unpinned (the caller's durable reference, e.g.
+	// "github:darkmatter/stackpanel") so flake.lock owns the revision pin and
+	// `nix flake update` / `stack update` can advance stackpanel. Keep
+	// InspectionRef pinned to the immutable resolved URL so template, addon,
+	// and option-schema inspection stays consistent across the session.
+	request.FlakeRef = flake
 	request.InspectionRef = resolved.URL
 	if resolved.Locked.Rev == "" && strings.HasPrefix(resolved.URL, "git+file://") {
 		return request, errors.New("local framework checkout has uncommitted changes; omit --flake to use the committed framework, or select a Git revision with --flake 'git+file:///path/to/stackpanel?rev=<commit>'. A raw directory input would copy ignored local state into the Nix store")
@@ -484,7 +489,6 @@ func prepareSetupRequest(ctx context.Context, root string, opts setupFlags) (set
 		// is immutable; leave its absolute path unprefixed because
 		// ordinary setup normalizes path: references to Git references.
 		request.InspectionRef = resolved.Path
-		request.FlakeRef = flake
 	}
 	if request.FlakeRef == "" || request.InspectionRef == "" {
 		return request, errors.New("flake metadata has no immutable source reference")
