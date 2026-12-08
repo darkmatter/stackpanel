@@ -65,10 +65,50 @@ func TestEnsureSetupAgentCredentialsSkipsPromptWhenAlreadySaved(t *testing.T) {
 	defer ui.Close()
 
 	// Even with interactive=true, having a saved key must not call ui.Ask.
-	if err := ensureSetupAgentCredentials(setupFlags{experimentalAgent: "pi", agentModel: "openai/gpt-5"}, true, ui); err != nil {
+	opts := setupFlags{experimentalAgent: "pi", agentModel: "openai/gpt-5"}
+	if err := ensureSetupAgentCredentials(context.Background(), &opts, true, ui); err != nil {
 		t.Fatalf("ensureSetupAgentCredentials failed with saved key: %v", err)
 	}
 	if got := os.Getenv("OPENAI_API_KEY"); got != "sk-saved-key" {
 		t.Fatalf("OPENAI_API_KEY = %q, want sk-saved-key", got)
+	}
+}
+
+func TestQueryAndSelectModelUsesSavedDefaultAndLiveResults(t *testing.T) {
+	t.Setenv("STACKPANEL_USER_CONFIG", filepath.Join(t.TempDir(), "config.yaml"))
+	t.Setenv("OPENAI_API_KEY", "sk-live")
+	t.Setenv("ANTHROPIC_API_KEY", "")
+
+	prevFetch := fetchProviderModelsFunc
+	defer func() { fetchProviderModelsFunc = prevFetch }()
+	fetchProviderModelsFunc = func(_ context.Context, provider, apiKey string) ([]setupagent.ModelOption, error) {
+		if provider != "openai" || apiKey != "sk-live" {
+			t.Fatalf("unexpected query: provider=%q key=%q", provider, apiKey)
+		}
+		return []setupagent.ModelOption{
+			{Spec: "openai/gpt-5", Provider: "openai", ID: "gpt-5", Name: "GPT-5"},
+			{Spec: "openai/gpt-4.1", Provider: "openai", ID: "gpt-4.1", Name: "GPT-4.1"},
+		}, nil
+	}
+
+	if err := saveSetupDefaultModel("openai/gpt-4.1"); err != nil {
+		t.Fatal(err)
+	}
+	creds, err := loadSetupCredentials()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	ui := tui.NewSetupUI(context.Background(), false, &out)
+	defer ui.Close()
+
+	// Non-interactive UI picks the default choice, which should match saved DefaultModel.
+	got, err := queryAndSelectModel(context.Background(), []string{"openai"}, creds.DefaultModel, false, ui)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "openai/gpt-4.1" {
+		t.Fatalf("selected model = %q, want saved default openai/gpt-4.1", got)
 	}
 }

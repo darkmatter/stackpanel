@@ -77,8 +77,11 @@ func runAgentSetup(cmd *cobra.Command, opts setupFlags) (retErr error) {
 	if opts.experimentalAgent == "auto" && opts.agentModel != "" {
 		opts.experimentalAgent = "pi"
 	}
-	if err := ensureSetupAgentCredentials(opts, interactive, ui); err != nil {
+	if err := ensureSetupAgentCredentials(cmd.Context(), &opts, interactive, ui); err != nil {
 		return err
+	}
+	if opts.agentModel != "" && state.Options.AgentModel == "" {
+		state.Options.AgentModel = opts.agentModel
 	}
 	var agent setupagent.Agent
 	if opts.experimentalAgent == "pi" && (state.Stage == "inspection" || state.Stage == "apply") {
