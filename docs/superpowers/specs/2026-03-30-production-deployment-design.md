@@ -21,7 +21,7 @@ Stackpanel currently has no cohesive production deployment:
 
 ## Architecture Model: Agent vs API
 
-**stackpanel agent** is a per-user local daemon — architecturally similar to Drizzle's `local.drizzle.studio`. The user runs `stackpanel agent` on their own machine (eventually installed as a launchctl service on macOS). The web app at `local.stackpanel.com` is the same as `stackpanel.com` but with CORS headers pre-configured so the browser can communicate with the local agent at `localhost:9876`.
+**stackpanel agent** is a per-user local daemon. The user runs `stackpanel agent` on their own machine (installed as a launchd LaunchAgent on macOS or systemd user service on Linux). The web app at `stackpanel.com` communicates with the local agent at `localhost:9876` (or via Tailscale Serve for remote hosts).
 
 The **production API** is a separate concern: long-running backend services for features that cannot run inside a user's local agent. This is a new **Bun-based TypeScript worker** (`apps/api/`), not the Go agent binary. The Go agent stays local.
 
@@ -58,8 +58,7 @@ The **production API** is a separate concern: long-running backend services for 
               ┌─────────────┴──────────────┐
               │     Cloudflare Edge (CF)    │
               ├────────────────────────────┤
-              │  stackpanel.com            │ → CF Worker: web app (TanStack Start)
-              │  local.stackpanel.com      │ → same Worker, CORS → localhost agent
+              │  stackpanel.com            │ → CF Worker: web app (TanStack Start + Studio)
               │  docs.stackpanel.com       │ → CF Worker: docs (Fumadocs/Next.js)
               │  api.stackpanel.com        │ → CF geo-router Worker
               └──────────┬────────┬────────┘
@@ -90,12 +89,6 @@ The **production API** is a separate concern: long-running backend services for 
               └─── PG logical replication ───────┘
               └─── Redis replication ────────────┘
 ```
-
-### local.stackpanel.com
-
-`local.stackpanel.com` serves the exact same Cloudflare Worker as `stackpanel.com`. The difference is CORS: the local variant allows the browser to communicate with the user's local `stackpanel agent` daemon at `localhost:9876`. This is how users interact with their own dev environment from the web Studio UI — same pattern as `local.drizzle.studio`.
-
----
 
 ## Component Details
 
@@ -167,10 +160,10 @@ No additional IPv4 addresses required. The host's domain name resolves to its ex
 
 Hosts have 128GB RAM each. Generous sizing:
 
-| VM | vCPUs | RAM | Disk | Ports |
-|---|---|---|---|---|
-| `api` | 4 | 8 GB | 20 GB | 3000 (HTTP) |
-| `db` | 8 | 8 GB | 60 GB | 5432 (PG), 6379 (Redis) |
+| VM    | vCPUs | RAM  | Disk  | Ports                   |
+| ----- | ----- | ---- | ----- | ----------------------- |
+| `api` | 4     | 8 GB | 20 GB | 3000 (HTTP)             |
+| `db`  | 8     | 8 GB | 60 GB | 5432 (PG), 6379 (Redis) |
 
 Hypervisor: `cloud-hypervisor` on both hosts (proven in the existing infra config).
 
@@ -184,6 +177,7 @@ Hypervisor: `cloud-hypervisor` on both hosts (proven in the existing infra confi
 - **TLS:** End-to-end — CF terminates inbound TLS, re-encrypts to origin with trusted cert (Let's Encrypt from step-ca or ACME)
 
 Alternatively, use **Cloudflare Workers Smart Routing**:
+
 - A thin Worker at `api.stackpanel.com` receives the request, reads `CF-IPCountry`, and proxies to the nearest origin using `fetch()`
 - Simpler than the LB product, lower cost, more control
 
@@ -259,6 +253,7 @@ stackpanel deploy sp-api-vm --target hzcloud-hel-1
 Secrets are injected into VMs via the existing virtiofs `/var/lib/vm-secrets` → `/run/vm-secrets` pattern (proven in the infra repo). The host decrypts secrets via sops-nix and copies them to the shared mount before VM startup.
 
 Required secrets (new, to be added to SOPS):
+
 - `DATABASE_URL` — self-hosted PG connection string (or Neon fallback)
 - `BETTER_AUTH_SECRET` — auth signing secret
 - `POLAR_ACCESS_TOKEN` — billing
@@ -348,14 +343,14 @@ Required secrets (new, to be added to SOPS):
 
 ## Risks and Mitigations
 
-| Risk | Mitigation |
-|---|---|
-| microvm.nix networking complexity on OVH (IP allocation) | Use TAP+NAT fallback if macvtap not possible; OVH supports additional MACs |
-| Hetzner Helsinki machine needs provisioning (no hardware config yet) | Use `stackpanel provision hzcloud-hel-1 --format` with disko |
-| sops-nix requires host SSH key enrolled before first deploy | Enroll key right after `stackpanel provision` completes |
-| API Worker routing adds latency | CF Worker overhead is ~1ms; negligible |
-| VM migration / state (if VM crashes) | microvm systemd service auto-restarts; stateless API VM (no local state) |
-| DNS propagation during cutover | Use low TTL (60s) before cutover; roll back by removing CNAME |
+| Risk                                                                 | Mitigation                                                                 |
+| -------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| microvm.nix networking complexity on OVH (IP allocation)             | Use TAP+NAT fallback if macvtap not possible; OVH supports additional MACs |
+| Hetzner Helsinki machine needs provisioning (no hardware config yet) | Use `stackpanel provision hzcloud-hel-1 --format` with disko               |
+| sops-nix requires host SSH key enrolled before first deploy          | Enroll key right after `stackpanel provision` completes                    |
+| API Worker routing adds latency                                      | CF Worker overhead is ~1ms; negligible                                     |
+| VM migration / state (if VM crashes)                                 | microvm systemd service auto-restarts; stateless API VM (no local state)   |
+| DNS propagation during cutover                                       | Use low TTL (60s) before cutover; roll back by removing CNAME              |
 
 ---
 
@@ -374,5 +369,6 @@ Required secrets (new, to be added to SOPS):
 ## Superseded by This Spec
 
 None — this is a new architectural document. Related docs:
+
 - `docs/superpowers/specs/2026-03-28-deployment-system.md` — deployment system canonical spec
 - `docs/design/deploy-command.md` — historical (superseded)

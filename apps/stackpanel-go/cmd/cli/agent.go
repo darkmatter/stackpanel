@@ -8,12 +8,19 @@ package cmd
 import (
 	"encoding/json"
 	"fmt"
+	"net"
+	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
+	"time"
 
 	"github.com/darkmatter/stackpanel/stackpanel-go/internal/agent/config"
+	"github.com/darkmatter/stackpanel/stackpanel-go/internal/agent/project"
 	"github.com/darkmatter/stackpanel/stackpanel-go/internal/agent/server"
+	"github.com/darkmatter/stackpanel/stackpanel-go/internal/agent/service"
+	"github.com/darkmatter/stackpanel/stackpanel-go/internal/setupsession"
 	"github.com/darkmatter/stackpanel/stackpanel-go/internal/tui"
 	"github.com/darkmatter/stackpanel/stackpanel-go/pkg/envvars"
 	"github.com/rs/zerolog"
@@ -134,6 +141,44 @@ func runAgent(cmd *cobra.Command, args []string) error {
 	if len(allowedHosts) > 0 {
 		cfg.AllowedOrigins = append(cfg.AllowedOrigins, allowedHosts...)
 		log.Info().Strs("hosts", allowedHosts).Msg("Added allowed CORS origins")
+	}
+
+	// Persist agent identity across restarts outside deterministic test mode so
+	// Studio browser pairing survives global service restarts.
+	if cfg.TestPairingToken == "" && cfg.IdentityPath == "" {
+		cfg.IdentityPath = service.IdentityPath()
+	}
+
+	endpoint := "http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(cfg.Port))
+	rtLock, acquired, existing, lockErr := service.AcquireRuntimeLock(cfg.Port, endpoint, "")
+	if lockErr != nil {
+		log.Warn().Err(lockErr).Msg("Could not acquire single-instance agent lock")
+	} else if !acquired {
+		checkEndpoint := endpoint
+		if existing != nil && existing.Endpoint != "" {
+			checkEndpoint = existing.Endpoint
+		}
+		if _, err := setupsession.ReadHealth(&http.Client{Timeout: 2 * time.Second}, checkEndpoint); err == nil {
+			// Auto-register the current repo into the user config so the running global
+			// agent can serve it immediately.
+			if pm, err := project.NewManager(cfg.DataDir); err == nil {
+				if cfg.ProjectRoot != "" {
+					_, _ = pm.OpenProject(cfg.ProjectRoot)
+				} else {
+					_, _ = pm.AutoRegister()
+				}
+			}
+			if existing != nil && existing.PID > 0 {
+				fmt.Fprintf(cmd.OutOrStdout(), "Stackpanel agent is already running at %s (pid %d, managed by %s)\n", checkEndpoint, existing.PID, existing.ManagedBy)
+			} else {
+				fmt.Fprintf(cmd.OutOrStdout(), "Stackpanel agent is already running at %s\n", checkEndpoint)
+			}
+			return nil
+		}
+		return fmt.Errorf("another stackpanel agent holds the lock for port %d but is not healthy at %s", cfg.Port, checkEndpoint)
+	}
+	if rtLock != nil {
+		defer rtLock.Release()
 	}
 
 	// Print banner

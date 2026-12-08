@@ -81,7 +81,9 @@ func TestSetupAcknowledgementRequiresAuthAndProjectEvidence(t *testing.T) {
 	if got := request(token, project.ID); got != http.StatusOK {
 		t.Fatal(got)
 	}
-	s.config.ProjectRoot = t.TempDir()
+	if err := mgr.RemoveProject(root); err != nil {
+		t.Fatal(err)
+	}
 	if got := request(token, project.ID); got != http.StatusConflict {
 		t.Fatal(got)
 	}
@@ -104,11 +106,19 @@ func TestStudioRedirectPreservesHandoff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if u.Host != "local.stackpanel.com" || u.Query().Get("project") != "repo" ||
+	if u.Host != "stackpanel.com" || u.Query().Get("project") != "repo" ||
 		u.Query().Get("setup") != "session" ||
 		u.Query().Get("agent") != "http://localhost:9876" ||
 		len(u.Query()) != 3 {
 		t.Fatal(u)
+	}
+	// Tailscale HTTPS endpoints are also preserved in studio handoff.
+	q := studioHandoff(url.Values{
+		"project": {"repo"},
+		"agent":   {"https://devbox.tail1234.ts.net:9876"},
+	})
+	if q.Get("agent") != "https://devbox.tail1234.ts.net:9876" {
+		t.Fatalf("expected Tailscale agent URL to be forwarded, got %q", q.Get("agent"))
 	}
 }
 

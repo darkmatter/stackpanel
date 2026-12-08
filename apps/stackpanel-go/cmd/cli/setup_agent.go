@@ -276,8 +276,9 @@ func runAgentSetup(cmd *cobra.Command, opts setupFlags) (retErr error) {
 		}
 		ui.Verified("Repository · nix develop succeeded")
 		summary := "Repository onboarding verified with nix develop. Runtime and Studio unverified (--no-runtime)."
+		var studioLink string
 		if !opts.noRuntime {
-			summary, err = runSetupRuntime(cmd.Context(), root, request.StackExecutable, plan.Services, opts, ui, debug, state)
+			summary, studioLink, err = runSetupRuntime(cmd.Context(), root, request.StackExecutable, plan.Services, opts, ui, debug, state)
 			if err != nil {
 				return fmt.Errorf("repository configured; runtime setup incomplete: %w", err)
 			}
@@ -286,7 +287,7 @@ func runAgentSetup(cmd *cobra.Command, opts setupFlags) (retErr error) {
 		if err := state.save(); err != nil {
 			return err
 		}
-		ui.ShowResult(summary)
+		ui.ShowResultWithURL(summary, studioLink)
 		if opts.tmp {
 			fmt.Fprintln(cmd.OutOrStdout(), root)
 		}

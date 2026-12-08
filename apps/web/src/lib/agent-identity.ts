@@ -3,6 +3,12 @@ export interface AgentCredential {
   readonly token: string;
 }
 
+const TAILSCALE_HOST = /^[a-z\d-]+(?:\.[a-z\d-]+)+\.ts\.net$/i;
+
+export function isTailscaleHost(host: string): boolean {
+  return TAILSCALE_HOST.test(host);
+}
+
 /** A hostname is not a URL. Never let userinfo, a path, or a second port change its authority. */
 export function canonicalAgentOrigin(host: string, port: number): string {
   if (
@@ -13,7 +19,8 @@ export function canonicalAgentOrigin(host: string, port: number): string {
   ) {
     throw new Error("Invalid agent host or port");
   }
-  return new URL(`http://${host}:${port}`).origin;
+  const protocol = isTailscaleHost(host) ? "https:" : "http:";
+  return new URL(`${protocol}//${host}:${port}`).origin;
 }
 
 export function agentTokenKey(origin: string): string {

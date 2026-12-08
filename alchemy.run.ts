@@ -93,17 +93,13 @@ const program = Effect.gen(function* () {
   const fallbackDocsProxyUrl =
     docsHostname !== undefined ? `https://${docsHostname}` : "https://docs.stackpanel.com";
 
-  // Production binds both apex stackpanel.com (marketing) and
-  // local.stackpanel.com (studio). Preview/staging use `${label}.stackpanel.com`
-  // under the `*.stackpanel.com` wildcard.
+  // Production binds apex stackpanel.com (marketing + studio). Preview/staging
+  // use `${label}.stackpanel.com` under the `*.stackpanel.com` wildcard.
   const webDomain =
     stage === "dev"
       ? undefined
       : stage === "production"
-        ? {
-            name: "local.stackpanel.com",
-            aliases: ["stackpanel.com"],
-          }
+        ? "stackpanel.com"
         : `${label}.stackpanel.com`;
 
   const web = yield* Cloudflare.Website.Vite("TanstackStart", {

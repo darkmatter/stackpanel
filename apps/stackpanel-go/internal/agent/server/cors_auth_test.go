@@ -22,40 +22,17 @@ func TestIsOriginAllowed(t *testing.T) {
 		// Tailscale
 		{name: "tailscale", origin: "https://laptop.tail-scale.ts.net", want: true},
 
-		// local.stackpanel.* always-on
-		{name: "local.stackpanel.com", origin: "https://local.stackpanel.com", want: true},
-		{name: "local.stackpanel.dev", origin: "https://local.stackpanel.dev", want: true},
-		{
-			name:   "local.stackpanel.com with port",
-			origin: "https://local.stackpanel.com:8443",
-			want:   true,
-		},
-
-		// Spoof guards on the local.stackpanel.* match
-		{
-			name:   "http local.stackpanel.com rejected",
-			origin: "http://local.stackpanel.com",
-			want:   false,
-		},
+		// Hosted UI (stackpanel.com only — no invented subdomains)
+		{name: "stackpanel.com", origin: "https://stackpanel.com", want: true},
+		{name: "http stackpanel.com rejected", origin: "http://stackpanel.com", want: false},
+		{name: "local.stackpanel.com rejected", origin: "https://local.stackpanel.com", want: false},
+		{name: "local.stackpanel.dev rejected", origin: "https://local.stackpanel.dev", want: false},
+		{name: "stackpanel.dev rejected", origin: "https://stackpanel.dev", want: false},
 		{
 			name:   "subdomain spoof rejected",
-			origin: "https://local.stackpanel.com.evil.example",
+			origin: "https://stackpanel.com.evil.example",
 			want:   false,
 		},
-		{
-			name:   "deeper subdomain rejected",
-			origin: "https://x.local.stackpanel.com",
-			want:   false,
-		},
-		{
-			name:   "prefix-only spoof rejected",
-			origin: "https://local.stackpanel.evil.example",
-			want:   false,
-		},
-
-		// Default hosted UI
-		{name: "stackpanel.com", origin: "https://stackpanel.com", want: true},
-		{name: "stackpanel.dev", origin: "https://stackpanel.dev", want: true},
 
 		// Random untrusted origins
 		{name: "evil.example", origin: "https://evil.example", want: false},
@@ -72,23 +49,20 @@ func TestIsOriginAllowed(t *testing.T) {
 	}
 }
 
-// TestIsOriginAllowed_LocalStackpanelBypassesAllowlist verifies that configuring
-// AllowedOrigins for some other tooling does NOT disable the default
-// local.stackpanel.* bridge origin.
-func TestIsOriginAllowed_LocalStackpanelBypassesAllowlist(t *testing.T) {
+// TestIsOriginAllowed_StackpanelBypassesAllowlist verifies that configuring
+// AllowedOrigins for some other tooling does NOT disable https://stackpanel.com.
+func TestIsOriginAllowed_StackpanelBypassesAllowlist(t *testing.T) {
 	s := &Server{config: &config.Config{
 		AllowedOrigins: []string{"https://internal-tool.example"},
 	}}
 
-	if !s.isOriginAllowed("https://local.stackpanel.com") {
-		t.Errorf(
-			"expected https://local.stackpanel.com to remain allowed when AllowedOrigins is set",
-		)
+	if !s.isOriginAllowed("https://stackpanel.com") {
+		t.Errorf("expected https://stackpanel.com to remain allowed when AllowedOrigins is set")
 	}
 	if !s.isOriginAllowed("https://internal-tool.example") {
 		t.Errorf("expected configured origin to be allowed")
 	}
-	if s.isOriginAllowed("https://stackpanel.com") {
-		t.Errorf("expected hosted default to be disabled when AllowedOrigins is set")
+	if s.isOriginAllowed("https://local.stackpanel.com") {
+		t.Errorf("expected https://local.stackpanel.com to be rejected")
 	}
 }

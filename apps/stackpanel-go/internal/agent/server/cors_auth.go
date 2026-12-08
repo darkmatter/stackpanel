@@ -177,15 +177,16 @@ func (s *Server) isValidToken(token string) bool {
 // The check is layered:
 //  1. Always allow loopback and *.localhost (covers Caddy dev domains like myapp.localhost)
 //  2. Always allow *.ts.net (Tailscale remote access)
-//  3. Always allow local.stackpanel.* (the hosted studio variant whose sole
-//     purpose is to bridge a browser to this localhost agent, analogous to
-//     local.drizzle.studio). This stays on regardless of AllowedOrigins so
-//     setting an explicit allowlist for other tooling doesn't accidentally
-//     break the default web UI flow.
+//  3. Always allow https://stackpanel.com (the hosted Studio origin). This stays
+//     on regardless of AllowedOrigins so setting an explicit allowlist for other
+//     tooling doesn't accidentally break the default web UI flow.
 //  4. If AllowedOrigins is configured, use that as a strict allowlist
-//  5. Otherwise, allow only the hosted UI domains (stackpanel.com/dev and
-//     their local.* variants)
+//  5. Otherwise, reject untrusted origins
 func (s *Server) isOriginAllowed(origin string) bool {
+	if origin == "https://stackpanel.com" {
+		return true
+	}
+
 	if u, err := url.Parse(origin); err == nil {
 		host := strings.ToLower(u.Hostname())
 		if host == "localhost" || host == "127.0.0.1" || host == "::1" ||
@@ -193,12 +194,6 @@ func (s *Server) isOriginAllowed(origin string) bool {
 			return true
 		}
 		if strings.HasSuffix(host, ".ts.net") {
-			return true
-		}
-		// local.stackpanel.<tld> -- e.g. local.stackpanel.com, local.stackpanel.dev.
-		// Require https so we don't accept a spoofed http://local.stackpanel.evil.
-		if u.Scheme == "https" && strings.HasPrefix(host, "local.stackpanel.") &&
-			strings.Count(host, ".") == 2 {
 			return true
 		}
 	}
@@ -212,5 +207,5 @@ func (s *Server) isOriginAllowed(origin string) bool {
 		return false
 	}
 
-	return origin == "https://stackpanel.com" || origin == "https://stackpanel.dev"
+	return false
 }

@@ -19,7 +19,7 @@ import (
 	"github.com/darkmatter/stackpanel/stackpanel-go/pkg/userconfig"
 )
 
-const DefaultStudioURL = "https://local.stackpanel.com/studio"
+const DefaultStudioURL = "https://stackpanel.com/studio"
 
 type Session struct {
 	ID             string    `json:"id"`
@@ -27,6 +27,7 @@ type Session struct {
 	ProjectID      string    `json:"projectId"`
 	AgentID        string    `json:"agentId"`
 	Endpoint       string    `json:"endpoint"`
+	LocalEndpoint  string    `json:"localEndpoint,omitempty"`
 	Origin         string    `json:"origin"`
 	Expires        time.Time `json:"expires"`
 	Services       []string  `json:"services,omitempty"`
@@ -144,6 +145,7 @@ func RecordReady(id, agentID, origin, projectID string) error {
 type Health struct {
 	ProjectRoot   string `json:"project_root"`
 	DevshellReady bool   `json:"devshell_ready"`
+	MultiProject  bool   `json:"multi_project"`
 	Status        string `json:"status"`
 	AgentID       string `json:"agent_id"`
 	SetupVersion  int    `json:"setup_version"`

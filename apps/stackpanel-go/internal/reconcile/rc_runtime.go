@@ -37,9 +37,17 @@ func (r *RuntimeReconciler) Diagnose(ctx *Context) (*Diagnosis, error) {
 		}
 		d.CheckResults = append(d.CheckResults, c)
 	}
-	health, err := setupsession.ReadHealth(&http.Client{Timeout: 2 * time.Second}, s.Endpoint)
-	if err == nil && (health.AgentID != s.AgentID || health.SetupVersion < 1 || filepath.Clean(health.ProjectRoot) != root || !health.DevshellReady) {
-		err = fmt.Errorf("agent identity changed or agent lacks setup support")
+	healthEndpoint := s.LocalEndpoint
+	if healthEndpoint == "" {
+		healthEndpoint = s.Endpoint
+	}
+	health, err := setupsession.ReadHealth(&http.Client{Timeout: 2 * time.Second}, healthEndpoint)
+	if err == nil {
+		if health.AgentID != s.AgentID || health.SetupVersion < 1 {
+			err = fmt.Errorf("agent identity changed or agent lacks setup support")
+		} else if !health.MultiProject && (filepath.Clean(health.ProjectRoot) != root || !health.DevshellReady) {
+			err = fmt.Errorf("agent identity changed or agent lacks setup support")
+		}
 	}
 	check("agent-ready", err)
 	services.InitForProject(ctx.ProjectRoot)

@@ -14,10 +14,12 @@ import (
 	"runtime"
 	"slices"
 	"strconv"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/darkmatter/stackpanel/stackpanel-go/internal/agent/config"
+	"github.com/darkmatter/stackpanel/stackpanel-go/internal/agent/service"
 	"github.com/darkmatter/stackpanel/stackpanel-go/internal/reconcile"
 	"github.com/darkmatter/stackpanel/stackpanel-go/internal/setupsession"
 	"github.com/darkmatter/stackpanel/stackpanel-go/internal/tui"
@@ -34,76 +36,145 @@ func runSetupRuntime(
 	ui *tui.SetupUI,
 	debug io.Writer,
 	state *setupManifest,
-) (string, error) {
+) (string, string, error) {
 	base := opts.studioURL
 	if base == "" {
 		base = setupsession.DefaultStudioURL
 	}
 	if _, err := setupsession.StudioURL(base, setupsession.Session{}); err != nil {
-		return "", err
+		return "", "", err
 	}
 	studio, _ := url.Parse(base)
 	origin := studio.Scheme + "://" + studio.Host
-	ui.Stage(tui.SetupConnect, "Starting your local agent and connecting Studio…")
+	ui.Stage(tui.SetupConnect, "Setting up global Stackpanel agent daemon…")
 	mgr, err := userconfig.NewManager()
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	project, err := mgr.AddProject(root, filepath.Base(root))
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	port := opts.agentPort
 	if port == 0 {
 		port = config.DefaultConfig().Port
 	}
-	endpoint := "http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
-	// Setup intentionally leaves its agent running after the browser handoff.
+	localEndpoint := "http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
 	startCtx, cancelStart := context.WithTimeoutCause(
 		ctx,
-		2*time.Minute,
-		fmt.Errorf("local agent did not start; inspect %s", setupAgentLogPath()),
+		45*time.Second,
+		fmt.Errorf("global agent did not start; inspect %s or run 'stack agent service logs'", setupAgentLogPath()),
 	)
-	health, _, err := ensureLocalAgent(startCtx, root, executable, endpoint, origin, port)
+	health, daemonStatus, err := ensureGlobalAgentService(startCtx, root, executable, localEndpoint, origin, port, ui)
 	cancelStart()
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
+	ui.Verified("Global agent · " + daemonStatus)
 	ui.Progress("Starting selected development services…")
 	if err := startSetupServices(ctx, root, executable, selected, debug); err != nil {
-		return "", err
+		return "", "", err
 	}
+
+	activeEndpoint := localEndpoint
+	tsEnabled := false
+	if existingTS := tailscaleServeEndpoint(ctx, port); existingTS != "" {
+		activeEndpoint = existingTS
+		tsEnabled = true
+	}
+
 	session, err := resumeSetupStudioSession(
 		state,
 		setupsession.Session{
 			Root:           root,
 			ProjectID:      project.ID,
 			AgentID:        health.AgentID,
-			Endpoint:       endpoint,
+			Endpoint:       activeEndpoint,
+			LocalEndpoint:  localEndpoint,
 			Origin:         origin,
 			RequireBrowser: !opts.noBrowser,
 			Services:       selected,
 		},
 	)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if !opts.noBrowser {
-		link, err := setupsession.StudioURL(base, session)
-		if err != nil {
-			return "", err
+		var mu sync.Mutex
+		currentEndpoint := activeEndpoint
+		currentTSEnabled := tsEnabled
+		var browserErrMsg string
+
+		publishConnect := func(tsBusy bool, tsErr string) (string, error) {
+			link, err := setupsession.StudioURL(base, setupsession.Session{
+				ID:        session.ID,
+				ProjectID: session.ProjectID,
+				Endpoint:  currentEndpoint,
+			})
+			if err != nil {
+				return "", err
+			}
+			ui.SetConnectState(tui.SetupConnectState{
+				URL:              link,
+				AgentEndpoint:    currentEndpoint,
+				DaemonStatus:     daemonStatus,
+				TailscaleEnabled: currentTSEnabled,
+				TailscaleBusy:    tsBusy,
+				TailscaleError:   tsErr,
+				BrowserError:     browserErrMsg,
+			})
+			return link, nil
 		}
-		ui.Progress("Open Studio and pair with your local agent:\n" + link)
+
+		ui.SetTailscaleToggle(func(enable bool) {
+			var nextEndpoint string
+			var toggleErr error
+			if enable {
+				nextEndpoint, toggleErr = tailscaleServeEnable(ctx, port)
+			} else {
+				toggleErr = tailscaleServeDisable(ctx, port)
+				nextEndpoint = localEndpoint
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if toggleErr != nil {
+				_, _ = publishConnect(false, toggleErr.Error())
+				return
+			}
+			if err := setupsession.Update(session.ID, func(s *setupsession.Session) error {
+				s.Endpoint = nextEndpoint
+				s.LocalEndpoint = localEndpoint
+				return nil
+			}); err != nil {
+				_, _ = publishConnect(false, err.Error())
+				return
+			}
+			currentEndpoint = nextEndpoint
+			currentTSEnabled = enable
+			_, _ = publishConnect(false, "")
+		})
+
+		ui.Progress("Open Studio and pair with your agent")
+		link, err := publishConnect(false, "")
+		if err != nil {
+			return "", "", err
+		}
 		if err := openSetupStudio(ctx, link); err != nil {
-			ui.Progress("Could not launch a browser. Open this link manually:\n" + link)
+			mu.Lock()
+			browserErrMsg = "Could not launch a browser automatically. Copy or open the Studio URL above."
+			_, _ = publishConnect(false, "")
+			mu.Unlock()
 		}
 		if err := waitForSetupStudio(ctx, session.ID); err != nil {
-			return "", fmt.Errorf(
+			return "", "", fmt.Errorf(
 				"%w; open Studio, pair, and retry setup (agent log: %s)",
 				err,
 				setupAgentLogPath(),
 			)
 		}
+		mu.Lock()
+		activeEndpoint = currentEndpoint
+		mu.Unlock()
 	}
 	ui.Progress("Verifying runtime with stack doctor…")
 	report, err := runFreshDoctorArgs(ctx, root, executable, debug,
@@ -119,23 +190,23 @@ func runSetupRuntime(
 					Verbose: true,
 				},
 			)
-			return "", fmt.Errorf("%w\n%s", err, rendered.String())
+			return "", "", fmt.Errorf("%w\n%s", err, rendered.String())
 		}
-		return "", err
+		return "", "", err
 	}
-	ui.Verified("Local agent and services · runtime doctor passed")
+	ui.Verified("Local services · runtime doctor passed")
 	if opts.noBrowser {
-		return "Repository and runtime verified. Studio unverified (--no-browser).", nil
-	} else {
-		// Keep custom endpoints in the bookmark, without the expiring receipt.
-		session.ID = ""
-		link, err := setupsession.StudioURL(base, session)
-		if err != nil {
-			return "", err
-		}
-		ui.Verified("Studio · browser connection confirmed")
-		return "Repository, local agent, and Studio verified.\n" + link, nil
+		return "Repository and runtime verified. Studio unverified (--no-browser).", "", nil
 	}
+	// Keep custom endpoints in the bookmark, without the expiring receipt.
+	session.ID = ""
+	session.Endpoint = activeEndpoint
+	link, err := setupsession.StudioURL(base, session)
+	if err != nil {
+		return "", "", err
+	}
+	ui.Verified("Studio · browser connection confirmed")
+	return "Repository, global agent, and Studio verified.", link, nil
 }
 
 // Reuse a live browser handoff after interruption, but never stale readiness
@@ -148,9 +219,19 @@ func resumeSetupStudioSession(
 		if old, err := setupsession.Load(
 			state.StudioSession,
 		); err == nil && old.Root == want.Root &&
-			old.ProjectID == want.ProjectID && old.AgentID == want.AgentID && old.Endpoint == want.Endpoint &&
+			old.ProjectID == want.ProjectID && old.AgentID == want.AgentID &&
+			(old.Endpoint == want.Endpoint || (old.LocalEndpoint != "" && old.LocalEndpoint == want.LocalEndpoint)) &&
 			old.Origin == want.Origin && old.RequireBrowser == want.RequireBrowser &&
 			slices.Equal(old.Services, want.Services) {
+			if old.Endpoint != want.Endpoint || old.LocalEndpoint != want.LocalEndpoint {
+				_ = setupsession.Update(old.ID, func(s *setupsession.Session) error {
+					s.Endpoint = want.Endpoint
+					s.LocalEndpoint = want.LocalEndpoint
+					return nil
+				})
+				old.Endpoint = want.Endpoint
+				old.LocalEndpoint = want.LocalEndpoint
+			}
 			return old, nil
 		}
 	}
@@ -160,6 +241,181 @@ func resumeSetupStudioSession(
 	}
 	state.StudioSession = session.ID
 	return session, state.save()
+}
+
+// ensureGlobalAgentService installs and starts the single per-user Stackpanel
+// agent daemon (launchd on macOS, systemd --user on Linux) that serves all
+// registered repositories. Falls back to a detached global background agent
+// when an OS service manager is unavailable or a custom --agent-port is requested.
+func ensureGlobalAgentService(
+	ctx context.Context,
+	root, executable, endpoint, origin string,
+	port int,
+	ui *tui.SetupUI,
+) (setupsession.Health, string, error) {
+	client := &http.Client{Timeout: time.Second}
+	validate := func(health setupsession.Health) error {
+		if health.SetupVersion < 1 {
+			return fmt.Errorf(
+				"running agent needs updating; restart it with %s agent service restart",
+				executable,
+			)
+		}
+		if !health.MultiProject && filepath.Clean(health.ProjectRoot) != filepath.Clean(root) {
+			return fmt.Errorf(
+				"running single-project agent serves %s; stop it and run 'stack agent service install' for multi-repo support (or pass --agent-port)",
+				health.ProjectRoot,
+			)
+		}
+		return nil
+	}
+
+	svcMgr, svcErr := service.NewManager()
+	defaultPort := port == config.DefaultConfig().Port
+
+	// 1. Reuse an already-healthy global agent.
+	if health, err := setupsession.ReadHealth(client, endpoint); err == nil {
+		if err := validate(health); err != nil {
+			return health, "", err
+		}
+		if defaultPort && svcErr == nil {
+			if st, stErr := svcMgr.Status(); stErr == nil && st.Installed {
+				return health, fmt.Sprintf("%s · running for all repos", st.Backend), nil
+			}
+			return health, "running for all repos (run 'stack agent service install' for login auto-start)", nil
+		}
+		return health, fmt.Sprintf("running on %s (all repos)", endpoint), nil
+	}
+
+	// Never start a second process over a port occupied by something else.
+	u, _ := url.Parse(endpoint)
+	if conn, err := net.DialTimeout("tcp", u.Host, time.Second); err == nil {
+		conn.Close()
+		return setupsession.Health{}, "", fmt.Errorf(
+			"%s is occupied but is not a healthy Stackpanel agent",
+			endpoint,
+		)
+	}
+
+	// 2. For the default port, install & start the single global OS login service.
+	if defaultPort && svcErr == nil {
+		execPath := executable
+		if resolved, err := service.ResolveExecutable(""); err == nil {
+			execPath = resolved.Path
+		}
+		installErr := svcMgr.Install(service.InstallOptions{
+			ExecPath: execPath,
+			Port:     port,
+			Force:    true,
+		})
+		if installErr == nil {
+			health, err := waitForAgentHealth(ctx, client, endpoint, nil, validate)
+			if err == nil {
+				return health, fmt.Sprintf("%s · installed and running for all repos", svcMgr.Backend()), nil
+			}
+			return setupsession.Health{}, "", fmt.Errorf("global agent service installed (%s) but did not become healthy: %w", svcMgr.Backend(), err)
+		}
+		if ui != nil {
+			ui.Warning("Could not install login service (" + firstLine(installErr.Error()) + "); starting background global agent instead.")
+		}
+	}
+
+	// 3. Fallback: start a detached global agent from $HOME (not pinned to one repo).
+	health, err := startDetachedGlobalAgent(ctx, executable, endpoint, origin, port, client, validate)
+	if err != nil {
+		return setupsession.Health{}, "", err
+	}
+	return health, fmt.Sprintf("background daemon on %s (all repos)", endpoint), nil
+}
+
+func startDetachedGlobalAgent(
+	ctx context.Context,
+	executable, endpoint, origin string,
+	port int,
+	client *http.Client,
+	validate func(setupsession.Health) error,
+) (setupsession.Health, error) {
+	path := setupAgentLogPath()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return setupsession.Health{}, err
+	}
+	logFile, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return setupsession.Health{}, err
+	}
+	defer logFile.Close()
+
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		home = "/"
+	}
+	args := []string{
+		"agent",
+		"--port",
+		strconv.Itoa(port),
+	}
+	if origin != "" {
+		args = append(args, "--host", origin)
+	}
+	cmd := services.NewBackgroundProcess(executable, args...)
+	cmd.Dir = home
+	cmd.Env = freshSetupEnvironment(os.Environ())
+	cmd.Stdout, cmd.Stderr = logFile, logFile
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		return setupsession.Health{}, err
+	}
+	process := &startedLocalAgent{pgid: cmd.Process.Pid, done: make(chan struct{})}
+	go func() {
+		process.err = cmd.Wait()
+		close(process.done)
+	}()
+	ready := false
+	defer func() {
+		if !ready {
+			process.stop()
+		}
+	}()
+	health, err := waitForAgentHealth(ctx, client, endpoint, process, validate)
+	if err != nil {
+		return setupsession.Health{}, err
+	}
+	ready = true
+	return health, nil
+}
+
+func waitForAgentHealth(
+	ctx context.Context,
+	client *http.Client,
+	endpoint string,
+	process *startedLocalAgent,
+	validate func(setupsession.Health) error,
+) (setupsession.Health, error) {
+	ticker := time.NewTicker(250 * time.Millisecond)
+	defer ticker.Stop()
+	var procDone <-chan struct{}
+	if process != nil {
+		procDone = process.done
+	}
+	for {
+		if health, err := setupsession.ReadHealth(client, endpoint); err == nil {
+			if err := validate(health); err != nil {
+				return health, err
+			}
+			return health, nil
+		}
+		select {
+		case <-ctx.Done():
+			return setupsession.Health{}, context.Cause(ctx)
+		case <-procDone:
+			return setupsession.Health{}, fmt.Errorf(
+				"global agent exited (%v); inspect %s",
+				process.err,
+				setupAgentLogPath(),
+			)
+		case <-ticker.C:
+		}
+	}
 }
 
 func setupAgentLogPath() string {

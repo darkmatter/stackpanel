@@ -1,18 +1,21 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { canonicalAgentOrigin, fetchWithAgentIdentity } from "./agent-identity";
+import { canonicalAgentOrigin, fetchWithAgentIdentity, isTailscaleHost } from "./agent-identity";
 import { useAgentContext } from "./agent-provider";
 import { useAgentSSE } from "./agent-sse-provider";
 import { useProjectContext } from "./project-provider";
 
-// Setup links may select only a loopback agent, never an arbitrary remote host.
+// Setup links may select a loopback HTTP agent or a Tailscale Serve HTTPS agent,
+// never an arbitrary remote host.
 export function parseSetupEndpoint(value: string): { host: string; port: number } | null {
   try {
     const url = new URL(value);
+    const isLoopback =
+      url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
+    const isTailscale = url.protocol === "https:" && isTailscaleHost(url.hostname);
     if (
-      url.protocol !== "http:" ||
-      !["127.0.0.1", "localhost", "[::1]"].includes(url.hostname) ||
+      (!isLoopback && !isTailscale) ||
       url.username ||
       url.password ||
       url.pathname !== "/" ||
@@ -20,7 +23,7 @@ export function parseSetupEndpoint(value: string): { host: string; port: number 
       url.hash
     )
       return null;
-    const port = Number(url.port || "80");
+    const port = Number(url.port || (url.protocol === "https:" ? "443" : "80"));
     return Number.isInteger(port) && port > 0 && port <= 65535
       ? { host: url.hostname, port }
       : null;

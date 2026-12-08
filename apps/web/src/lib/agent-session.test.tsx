@@ -3,6 +3,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { agentTokenKey, canonicalAgentOrigin, fetchWithAgentIdentity } from "./agent-identity";
 import { AgentProvider, useAgentContext } from "./agent-provider";
+import { parseSetupEndpoint } from "./setup-readiness";
 
 const token = `h.${btoa(JSON.stringify({ agent_id: "first", exp: 4_070_908_800 })).replace(/=+$/, "")}.s`;
 const original = "http://localhost:9876";
@@ -24,6 +25,22 @@ afterEach(() => {
 describe("endpoint-bound credentials", () => {
   it("canonicalizes the hostname but does not collapse aliases or ports", () => {
     expect(canonicalAgentOrigin("LOCALHOST", 80)).toBe("http://localhost");
+    expect(canonicalAgentOrigin("devbox.tail1234.ts.net", 9876)).toBe(
+      "https://devbox.tail1234.ts.net:9876",
+    );
+    expect(canonicalAgentOrigin("devbox.tail1234.ts.net", 443)).toBe(
+      "https://devbox.tail1234.ts.net",
+    );
+    expect(parseSetupEndpoint("https://devbox.tail1234.ts.net:9876")).toEqual({
+      host: "devbox.tail1234.ts.net",
+      port: 9876,
+    });
+    expect(parseSetupEndpoint("https://devbox.tail1234.ts.net")).toEqual({
+      host: "devbox.tail1234.ts.net",
+      port: 443,
+    });
+    expect(parseSetupEndpoint("http://devbox.tail1234.ts.net:9876")).toBeNull();
+    expect(parseSetupEndpoint("https://evil.example:9876")).toBeNull();
     expect(agentTokenKey(canonicalAgentOrigin("127.0.0.1", 9876))).not.toBe(
       agentTokenKey(original),
     );

@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { isTailscaleHost } from "./agent-identity";
 
 const PENDING_RETURN = "stackpanel.agent.pair.return";
 const TOKEN = "stackpanel_agent_token";
@@ -128,9 +129,9 @@ function submitPair(popup: Window, pending: PendingReturn) {
   // a callback in the initiating tab or an unrelated Studio window cannot use it.
   const agent = new URL(pending.origin);
   const canReturn =
-    agent.protocol === "http:" &&
     agent.port !== "0" &&
-    ["localhost", "127.0.0.1", "[::1]"].includes(agent.hostname);
+    ((agent.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(agent.hostname)) ||
+      (agent.protocol === "https:" && isTailscaleHost(agent.hostname)));
   if (canReturn) popup.sessionStorage.setItem(PENDING_RETURN, JSON.stringify(pending));
   else popup.sessionStorage.removeItem(PENDING_RETURN);
   const returnUrl = new URL(window.location.pathname, window.location.origin);

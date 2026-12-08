@@ -60,6 +60,10 @@ type Config struct {
 	// When true, *.ts.net origins are automatically added to AllowedOrigins
 	// and BindAddress should typically be set to 0.0.0.0.
 	RemoteAccess bool
+
+	// IdentityPath, when set in normal mode (no TestPairingToken), persists the
+	// agent ID and JWT signing key on disk so pairing survives service restarts.
+	IdentityPath string
 }
 
 // DefaultConfig returns a Config with sensible defaults.

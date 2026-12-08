@@ -107,10 +107,18 @@ it("includes a manually selected loopback endpoint in the return even without an
   expect(address.searchParams.get("agent")).toBe(endpoint);
 });
 
-it("does not set redirect state or a return URL for a remote endpoint", () => {
+it("does not set redirect state or a return URL for an arbitrary remote endpoint", () => {
   const { form, seed } = start("https://agent.example");
   expect(form.querySelector<HTMLInputElement>('input[name="return_to"]')!.value).toBe("");
   expect(seed).not.toHaveBeenCalled();
+});
+
+it("includes a Tailscale HTTPS agent endpoint in the return URL", () => {
+  const endpoint = "https://devbox.tail1234.ts.net:9876";
+  const { form, seed } = start(endpoint);
+  const address = new URL(form.querySelector<HTMLInputElement>('input[name="return_to"]')!.value);
+  expect(address.searchParams.get("agent")).toBe(endpoint);
+  expect(seed).toHaveBeenCalled();
 });
 
 it("cancels old attempts on retry, endpoint switch and unmount", () => {

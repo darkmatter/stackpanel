@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/darkmatter/stackpanel/stackpanel-go/internal/setupsession"
@@ -30,9 +31,6 @@ func (s *Server) validateSetupRequest(
 		r.URL.Query().Get("project"),
 	); err != nil {
 		return session, err
-	}
-	if filepath.Clean(s.config.ProjectRoot) != session.Root {
-		return session, fmt.Errorf("agent is serving a different repository")
 	}
 	mgr, err := userconfig.NewManager()
 	if err != nil {
@@ -93,7 +91,7 @@ func (s *Server) handleStudio(w http.ResponseWriter, r *http.Request) {
 }
 
 // Forward routing hints, never a caller-supplied credential or arbitrary URL.
-// CLI setup and module preview links select a loopback HTTP agent.
+// CLI setup and module preview links select a loopback HTTP agent or a Tailscale HTTPS agent.
 func studioHandoff(params url.Values) url.Values {
 	q := url.Values{}
 	for _, key := range []string{"project", "setup"} {
@@ -103,11 +101,13 @@ func studioHandoff(params url.Values) url.Values {
 	}
 	if agent, err := url.Parse(
 		params.Get("agent"),
-	); err == nil && agent.Scheme == "http" && agent.User == nil &&
+	); err == nil && agent.User == nil &&
 		(agent.Path == "" || agent.Path == "/") && agent.RawQuery == "" &&
 		agent.Fragment == "" {
-		switch agent.Hostname() {
-		case "localhost", "127.0.0.1", "::1":
+		host := strings.ToLower(agent.Hostname())
+		if agent.Scheme == "http" && (host == "localhost" || host == "127.0.0.1" || host == "::1") {
+			q.Set("agent", agent.Scheme+"://"+agent.Host)
+		} else if agent.Scheme == "https" && strings.HasSuffix(host, ".ts.net") && strings.Count(host, ".") >= 3 {
 			q.Set("agent", agent.Scheme+"://"+agent.Host)
 		}
 	}

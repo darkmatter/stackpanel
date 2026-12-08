@@ -50,3 +50,33 @@ func TestRuntimeRequiresCurrentAgentAndBrowser(t *testing.T) {
 		t.Fatal("accepted wrong repository")
 	}
 }
+
+func TestRuntimeAcceptsGlobalMultiProjectAgentAndTailscaleEndpoint(t *testing.T) {
+	t.Setenv("STACKPANEL_USER_CONFIG", filepath.Join(t.TempDir(), "user.yaml"))
+	root := t.TempDir()
+	// Global daemon started from $HOME has no single ProjectRoot or DevshellReady.
+	health := setupsession.Health{AgentID: "global-1", Status: "ok", SetupVersion: 1, MultiProject: true}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(health)
+	}))
+	defer server.Close()
+	s, err := setupsession.Create(setupsession.Session{
+		Root:           root,
+		ProjectID:      "p",
+		AgentID:        "global-1",
+		Endpoint:       "https://devbox.tail1234.ts.net:9876",
+		LocalEndpoint:  server.URL,
+		RequireBrowser: false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &RuntimeReconciler{SessionID: s.ID}
+	d, err := r.Diagnose(&Context{Ctx: context.Background(), ProjectRoot: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.CheckResults) == 0 || d.CheckResults[0].Status != "pass" {
+		t.Fatalf("global multi-project agent should pass runtime check: %+v", d.CheckResults)
+	}
+}

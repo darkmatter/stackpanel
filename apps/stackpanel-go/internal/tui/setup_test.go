@@ -3,6 +3,7 @@ package tui
 import (
 	"bytes"
 	"context"
+	"io"
 	"strings"
 	"testing"
 
@@ -245,5 +246,84 @@ func TestSetupWarningDoesNotClaimCompletion(t *testing.T) {
 	view := m.View()
 	if !strings.Contains(view, "Setup needs attention") || strings.Contains(view, "Setup complete") || !strings.Contains(view, "doctor --onboarding") {
 		t.Fatalf("unverified setup rendered as success: %s", view)
+	}
+}
+
+func TestSetupConnectURLCopyAndTailscaleToggle(t *testing.T) {
+	prevCopy := clipboardCopyFunc
+	defer func() { clipboardCopyFunc = prevCopy }()
+
+	var copied string
+	clipboardCopyFunc = func(text string, _ io.Writer) error {
+		copied = text
+		return nil
+	}
+
+	var toggled []bool
+	longURL := "https://stackpanel.com/studio?agent=http%3A%2F%2F127.0.0.1%3A9876&project=a1b2c3d4&setup=" + strings.Repeat("a", 64)
+
+	m := setupUpdate(
+		newSetupModel(),
+		tea.WindowSizeMsg{Width: 90, Height: 30},
+		setupStage{SetupConnect, "Waiting for Studio to connect…"},
+		setupTailscaleToggleHandler{fn: func(enable bool) { toggled = append(toggled, enable) }},
+		setupConnectMsg{
+			URL:           longURL,
+			AgentEndpoint: "http://127.0.0.1:9876",
+			DaemonStatus:  "launchd · io.stackpanel.agent (all repos)",
+		},
+	)
+
+	rawView := m.View()
+	// OSC 8 hyperlink preserves the exact unbroken URL target.
+	if !strings.Contains(rawView, "\x1b]8;;"+longURL+"\x1b\\") {
+		t.Fatalf("connect view missing OSC 8 hyperlink for exact URL:\n%q", rawView)
+	}
+	plain := ansi.Strip(rawView)
+	if !strings.Contains(plain, "c copy URL") || !strings.Contains(plain, "t Tailscale on") {
+		t.Fatalf("help bar missing copy/tailscale keybinds:\n%s", plain)
+	}
+	if !strings.Contains(plain, "launchd · io.stackpanel.agent") {
+		t.Fatalf("connect view missing global daemon status:\n%s", plain)
+	}
+
+	// Press 'c' to copy the exact unbroken URL.
+	updated, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("c")})
+	m = updated.(setupModel)
+	if cmd == nil {
+		t.Fatal("pressing c did not return a copy command")
+	}
+	msg := cmd()
+	m = setupUpdate(m, msg)
+	if copied != longURL {
+		t.Fatalf("copied URL = %q, want exact %q", copied, longURL)
+	}
+	if !strings.Contains(ansi.Strip(m.View()), "Copied Studio URL") {
+		t.Fatalf("missing copy confirmation notice:\n%s", ansi.Strip(m.View()))
+	}
+
+	// Press 't' to toggle Tailscale on.
+	updated, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("t")})
+	m = updated.(setupModel)
+	if !m.connect.TailscaleBusy || cmd == nil {
+		t.Fatal("pressing t did not initiate Tailscale toggle")
+	}
+	cmd()
+	if len(toggled) != 1 || !toggled[0] {
+		t.Fatalf("expected toggle(true), got %v", toggled)
+	}
+
+	// Final transcript must print the URL on its own unwrapped, unindented line.
+	done := setupUpdate(m, setupFinished{text: "Repository, global agent, and Studio verified.", url: longURL})
+	transcript := done.transcript()
+	foundExactLine := false
+	for _, line := range strings.Split(transcript, "\n") {
+		if line == longURL {
+			foundExactLine = true
+			break
+		}
+	}
+	if !foundExactLine {
+		t.Fatalf("final transcript did not contain the exact unwrapped URL on its own line:\n%s", transcript)
 	}
 }

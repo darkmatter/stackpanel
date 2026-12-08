@@ -11,7 +11,6 @@ import {
   polarWebhookSecret,
   presentRedacted,
   presentString,
-  stackpanelDeployEnv,
 } from "./config";
 import { polarClient } from "./lib/payments";
 import { polarProducts } from "./lib/polar-products";
@@ -81,17 +80,6 @@ if (polarClient) {
   );
 }
 
-// In production both stackpanel.com and local.stackpanel.com serve the same
-// app (one Worker), which also serves the auth API. Scoping
-// the cookie to `.stackpanel.com` lets a sign-in from the apex carry into
-// the studio subdomain. Outside production we leave it host-only — preview
-// stages live on per-PR subdomains that share nothing with each other, and
-// local dev runs on localhost where a domain attribute would be ignored.
-const crossSubDomainCookies =
-  presentString(stackpanelDeployEnv) === "production"
-    ? { enabled: true as const, domain: ".stackpanel.com" }
-    : undefined;
-
 const corsOriginValue = presentString(corsOrigin);
 
 export const auth = betterAuth({
@@ -109,7 +97,6 @@ export const auth = betterAuth({
       secure: true,
       httpOnly: true,
     },
-    ...(crossSubDomainCookies ? { crossSubDomainCookies } : {}),
   },
   plugins,
 });

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/darkmatter/stackpanel/stackpanel-go/internal/agent/service"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/rs/zerolog/log"
 )
@@ -46,6 +47,10 @@ type JWTManagerOptions struct {
 	// are derived from this secret via SHA-256, making tokens deterministic and
 	// valid across agent restarts. Leave empty for production use.
 	TestPairingToken string
+
+	// IdentityPath, when set outside test mode, loads or persists the agent ID
+	// and signing key so browser pairing survives service restarts.
+	IdentityPath string
 }
 
 // NewJWTManager creates a new JWT manager with a random signing key and agent ID
@@ -80,8 +85,16 @@ func NewJWTManagerWithOptions(opts JWTManagerOptions) (*JWTManager, error) {
 		log.Warn().
 			Str("agent_id", agentID).
 			Msg("JWT manager initialized in TEST MODE with deterministic keys - do not use in production")
+	} else if opts.IdentityPath != "" {
+		// Global service mode: load or create persisted signing key and agent ID
+		testMode = false
+		var err error
+		agentID, signingKey, err = service.LoadOrCreateIdentity(opts.IdentityPath)
+		if err != nil {
+			return nil, fmt.Errorf("failed to load or create persisted agent identity: %w", err)
+		}
 	} else {
-		// Normal mode: generate random signing key and agent ID
+		// Ephemeral mode: generate random signing key and agent ID
 		testMode = false
 
 		// Generate a random 32-byte signing key

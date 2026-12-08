@@ -77,7 +77,9 @@ func (m setupModel) View() string {
 }
 
 // transcript is what remains in terminal scrollback once the alternate screen
-// closes: warnings raised along the way, then the outcome.
+// closes: warnings raised along the way, then the outcome. Any final Studio URL
+// is printed on its own unwrapped, unindented line so copying or clicking never
+// breaks across a line wrap.
 func (m *setupModel) transcript() string {
 	var s strings.Builder
 	for _, warning := range m.warnings {
@@ -85,6 +87,9 @@ func (m *setupModel) transcript() string {
 	}
 	if m.result != "" {
 		s.WriteString("\n" + m.render() + "\n")
+		if m.resultURL != "" {
+			s.WriteString("\n" + m.resultURL + "\n")
+		}
 	}
 	return s.String()
 }
@@ -197,7 +202,7 @@ func (m *setupModel) render() string {
 	if m.document != "" {
 		body = wrap(m.document)
 	} else if m.stage == SetupConnect {
-		body = wrap("Studio will confirm when it connects to your local agent.")
+		body = m.renderConnectBody(inner, wrap)
 	} else if len(m.files) > 0 {
 		lines := make([]string, len(m.files))
 		for i, change := range m.files {
@@ -225,6 +230,22 @@ func (m *setupModel) render() string {
 			notices = append(notices, "", body)
 		}
 		body = strings.Join(notices, "\n")
+	}
+	if m.stage == SetupConnect && m.question == nil {
+		var actions []string
+		if m.connect.URL != "" {
+			actions = append(actions, "c copy URL")
+		}
+		if m.onToggleTailscale != nil {
+			if m.connect.TailscaleEnabled {
+				actions = append(actions, "t Tailscale off")
+			} else {
+				actions = append(actions, "t Tailscale on")
+			}
+		}
+		if len(actions) > 0 {
+			help = strings.Join(actions, " · ") + " · " + help
+		}
 	}
 	if m.document != "" || m.details || len(m.warnings) > 0 || len(m.files) > 0 {
 		help = "PgUp/PgDn scroll · " + help
@@ -256,4 +277,62 @@ func (m *setupModel) render() string {
 	// A default height keeps the column from resizing as content comes and goes.
 	panel = setupPanelStyle.Width(width).Height(min(30, room)).Render(panel)
 	return lipgloss.JoinVertical(lipgloss.Left, header, panel, "", TextDim.Render(help))
+}
+
+func (m *setupModel) renderConnectBody(inner int, wrap func(string) string) string {
+	c := m.connect
+	if c.URL == "" && c.DaemonStatus == "" && c.AgentEndpoint == "" {
+		return wrap("Studio will confirm when it connects to your local agent.")
+	}
+
+	var lines []string
+	if c.DaemonStatus != "" {
+		lines = append(lines, TextSubtle.Render("Daemon     ")+wrap(c.DaemonStatus))
+	}
+	if c.AgentEndpoint != "" {
+		lines = append(lines, TextSubtle.Render("Agent      ")+ansi.Truncate(c.AgentEndpoint, max(8, inner-11), "…"))
+	}
+	if m.onToggleTailscale != nil || c.TailscaleEnabled || c.TailscaleBusy || c.TailscaleError != "" {
+		var tsValue string
+		switch {
+		case c.TailscaleBusy:
+			tsValue = SpinnerStyle.Render("updating tailscale serve…")
+		case c.TailscaleEnabled:
+			tsValue = RenderSuccess("on · serving agent over tailnet")
+		default:
+			tsValue = TextDim.Render("off · press t for remote access via tailscale serve")
+		}
+		lines = append(lines, TextSubtle.Render("Tailscale  ")+tsValue)
+		if c.TailscaleError != "" {
+			lines = append(lines, RenderWarning(ansi.Wrap(c.TailscaleError, max(8, inner-2), "")))
+		}
+	}
+	if c.URL != "" {
+		// Never hard-wrap the Studio URL with newlines (which corrupts manual copy).
+		// Render a single-line OSC 8 clickable hyperlink and advertise `c` to copy the exact URL.
+		urlStyle := lipgloss.NewStyle().Foreground(ColorSecondary).Underline(true)
+		displayURL := c.URL
+		truncated := false
+		if lipgloss.Width(displayURL) > inner {
+			displayURL = ansi.Truncate(displayURL, inner, "…")
+			truncated = true
+		}
+		lines = append(lines, "", TextSubtle.Render("Studio URL"))
+		lines = append(lines, osc8Link(c.URL, urlStyle.Render(displayURL)))
+		if truncated {
+			lines = append(lines, TextDim.Render(wrap("Press c to copy the full URL, or click the link above.")))
+		}
+		if c.BrowserError != "" {
+			lines = append(lines, TextDim.Render(wrap(c.BrowserError)))
+		}
+		if m.copyNotice != "" {
+			if m.copyIsErr {
+				lines = append(lines, RenderError(wrap(m.copyNotice)))
+			} else {
+				lines = append(lines, RenderSuccess(wrap(m.copyNotice)))
+			}
+		}
+	}
+	lines = append(lines, "", TextDim.Render(wrap("Studio will confirm when it connects to your agent.")))
+	return strings.Join(lines, "\n")
 }

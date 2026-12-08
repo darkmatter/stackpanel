@@ -57,6 +57,7 @@ type setupWarning string
 type setupDocument string
 type setupFinished struct {
 	text    string
+	url     string
 	warning bool
 }
 type setupVerified string
@@ -64,6 +65,26 @@ type setupClosed struct{}
 type setupStage struct {
 	stage SetupStage
 	text  string
+}
+
+// SetupConnectState holds live connection details shown on the final Studio step.
+type SetupConnectState struct {
+	URL              string
+	AgentEndpoint    string
+	DaemonStatus     string
+	TailscaleEnabled bool
+	TailscaleBusy    bool
+	TailscaleError   string
+	BrowserError     string
+}
+
+type setupConnectMsg SetupConnectState
+type setupTailscaleToggleHandler struct {
+	fn func(enable bool)
+}
+type setupCopyResult struct {
+	notice string
+	isErr  bool
 }
 type setupIdentity struct{ root, agent string }
 type setupQuestion struct {
@@ -96,10 +117,16 @@ type setupModel struct {
 	viewport      viewport.Model
 	spinner       spinner.Model
 	started       time.Time
-	quitting      bool
-	result        string
-	resultWarning bool
-	verified      []string
+	quitting          bool
+	result            string
+	resultURL         string
+	resultWarning     bool
+	verified          []string
+	connect           SetupConnectState
+	onToggleTailscale func(enable bool)
+	copyNotice        string
+	copyIsErr         bool
+	out               io.Writer
 }
 
 func newSetupModel() setupModel {
@@ -120,8 +147,18 @@ func (m setupModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	case setupVerified:
 		m.verified = append(m.verified, string(msg))
 	case setupFinished:
-		m.result, m.resultWarning = msg.text, msg.warning
+		m.result, m.resultURL, m.resultWarning = msg.text, msg.url, msg.warning
 		return m, tea.Quit
+	case setupConnectMsg:
+		prevURL := m.connect.URL
+		m.connect = SetupConnectState(msg)
+		if m.connect.URL != prevURL {
+			m.copyNotice, m.copyIsErr = "", false
+		}
+	case setupTailscaleToggleHandler:
+		m.onToggleTailscale = msg.fn
+	case setupCopyResult:
+		m.copyNotice, m.copyIsErr = msg.notice, msg.isErr
 	case setupClosed:
 		m.quitting = true
 		return m, tea.Quit
@@ -190,6 +227,38 @@ func (m setupModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.viewport, cmd = m.viewport.Update(msg)
 		default:
 			if m.question == nil {
+				if m.stage == SetupConnect {
+					switch msg.String() {
+					case "c":
+						if m.connect.URL != "" {
+							urlToCopy := m.connect.URL
+							out := m.out
+							cmd = func() tea.Msg {
+								if err := clipboardCopyFunc(urlToCopy, out); err != nil {
+									return setupCopyResult{notice: "Could not copy URL: " + err.Error(), isErr: true}
+								}
+								return setupCopyResult{notice: "Copied Studio URL to clipboard"}
+							}
+							break
+						}
+					case "t":
+						if m.onToggleTailscale != nil && !m.connect.TailscaleBusy {
+							next := !m.connect.TailscaleEnabled
+							m.connect.TailscaleBusy = true
+							m.connect.TailscaleError = ""
+							m.copyNotice, m.copyIsErr = "", false
+							toggle := m.onToggleTailscale
+							cmd = func() tea.Msg {
+								toggle(next)
+								return nil
+							}
+							break
+						}
+					}
+					if cmd != nil {
+						break
+					}
+				}
 				m.viewport, cmd = m.viewport.Update(msg)
 				break
 			}
@@ -264,7 +333,9 @@ func NewSetupUI(ctx context.Context, interactive bool, out io.Writer) *SetupUI {
 	ctx, cancel := context.WithCancel(ctx)
 	u := &SetupUI{ctx: ctx, cancel: cancel, out: out, done: make(chan struct{})}
 	if interactive {
-		u.program = tea.NewProgram(newSetupModel(), tea.WithOutput(out), tea.WithContext(ctx), tea.WithAltScreen())
+		model := newSetupModel()
+		model.out = out
+		u.program = tea.NewProgram(model, tea.WithOutput(out), tea.WithContext(ctx), tea.WithAltScreen())
 		go func() {
 			final, _ := u.program.Run()
 			// The alternate screen takes the wizard with it, so leave the
@@ -393,18 +464,55 @@ func (u *SetupUI) Verified(text string) {
 		u.Progress(text)
 	}
 }
+func (u *SetupUI) SetConnectState(state SetupConnectState) {
+	state.URL = strings.TrimSpace(setupDisplayText(state.URL))
+	state.AgentEndpoint = strings.TrimSpace(setupDisplayText(state.AgentEndpoint))
+	state.DaemonStatus = strings.TrimSpace(setupDisplayText(state.DaemonStatus))
+	state.TailscaleError = strings.TrimSpace(setupDisplayText(state.TailscaleError))
+	state.BrowserError = strings.TrimSpace(setupDisplayText(state.BrowserError))
+	if u.program != nil {
+		u.program.Send(setupConnectMsg(state))
+		return
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if state.DaemonStatus != "" {
+		fmt.Fprintln(u.out, "Daemon:", state.DaemonStatus)
+	}
+	if state.URL != "" {
+		fmt.Fprintln(u.out, "Open Studio and pair with your local agent:")
+		fmt.Fprintln(u.out, state.URL)
+	}
+	if state.TailscaleError != "" {
+		fmt.Fprintln(u.out, "Tailscale error:", state.TailscaleError)
+	}
+}
+
+func (u *SetupUI) SetTailscaleToggle(fn func(enable bool)) {
+	if u.program != nil {
+		u.program.Send(setupTailscaleToggleHandler{fn: fn})
+	}
+}
+
 func (u *SetupUI) ShowResult(result string) {
-	u.showResult(result, false)
+	u.showResult(result, "", false)
+}
+func (u *SetupUI) ShowResultWithURL(result, link string) {
+	u.showResult(result, link, false)
 }
 func (u *SetupUI) ShowWarningResult(result string) {
-	u.showResult(result, true)
+	u.showResult(result, "", true)
 }
-func (u *SetupUI) showResult(result string, warning bool) {
+func (u *SetupUI) showResult(result, link string, warning bool) {
 	result = setupDisplayText(result)
+	link = strings.TrimSpace(setupDisplayText(link))
 	if u.program != nil {
-		u.program.Send(setupFinished{text: result, warning: warning})
+		u.program.Send(setupFinished{text: result, url: link, warning: warning})
 		<-u.done
 	} else {
 		fmt.Fprintln(u.out, result)
+		if link != "" {
+			fmt.Fprintln(u.out, link)
+		}
 	}
 }

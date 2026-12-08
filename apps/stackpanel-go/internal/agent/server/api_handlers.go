@@ -71,6 +71,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	resp := map[string]any{
 		"status":         "ok",
 		"setup_version":  1,
+		"multi_project":  true,
 		"devshell_ready": devshellReady,
 		"has_project":    hasProject,
 		"agent_id":       s.jwtManager.GetAgentID(),

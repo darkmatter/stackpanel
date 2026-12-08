@@ -11,3 +11,7 @@
 
 ## 2026-12-07 commit proposal (root alchemy entrypoint, follow-up)
 - Split (code vs advisor log) fine. Commit 1 typed refactor but swaps selectStateBackend(stage) -> Cloudflare.state() for all stages: local dev loses filesystem state (behavior change). selectStateBackend in packages/infra/src/lib/deploy.ts now has no callers. Advised noting both in details.
+
+## 2026-12-07 commit proposal (stack update command)
+- Split (feature vs advisor log) fine. Both summaries past tense again ("Added ..."); conventional commits expect lowercase imperative ("add stack update command with direnv notices"). Third time this recurs.
+- Side note: update check is wired twice (direnvrc `_stackpanel_check_updates` after use_nix and cli.nix shellHook under DIRENV_IN_ENVRC); __STACKPANEL_UPDATE_NOTICED is not exported from the shellHook, so the guard may not dedupe → possible double banner. Not commit-scope.

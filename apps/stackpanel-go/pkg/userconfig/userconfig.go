@@ -98,6 +98,9 @@ type Manager struct {
 	configPath string
 	config     *UserConfig
 	mu         sync.RWMutex
+	modTime    time.Time
+	fileSize   int64
+	hasFile    bool
 }
 
 // DefaultConfigPath returns the default path for user config.
@@ -144,6 +147,7 @@ func NewManager() (*Manager, error) {
 // load reads config from disk.
 func (m *Manager) load() error {
 	path := m.configPath
+	info, statErr := os.Stat(path)
 	data, err := os.ReadFile(path)
 	config := UserConfig{Version: 1}
 	if err == nil {
@@ -160,7 +164,32 @@ func (m *Manager) load() error {
 	}
 
 	m.config = &config
+	if statErr == nil {
+		m.hasFile = true
+		m.modTime = info.ModTime()
+		m.fileSize = info.Size()
+	} else if os.IsNotExist(statErr) {
+		m.hasFile = false
+		m.modTime = time.Time{}
+		m.fileSize = 0
+	}
 	return nil
+}
+
+// refreshIfModified reloads the config from disk when another process (such as
+// `stack setup` or `stack project add`) has updated the file since the last load.
+func (m *Manager) refreshIfModified() {
+	info, err := os.Stat(m.configPath)
+	m.mu.RLock()
+	unchanged := (err != nil && os.IsNotExist(err) && !m.hasFile) ||
+		(err == nil && m.hasFile && info.ModTime().Equal(m.modTime) && info.Size() == m.fileSize)
+	m.mu.RUnlock()
+	if unchanged || (err != nil && !os.IsNotExist(err)) {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	_ = m.load()
 }
 
 // update serializes read-modify-write across agent/CLI processes and manager
@@ -219,6 +248,11 @@ func (m *Manager) save() error {
 	if err := os.Rename(tmp.Name(), m.configPath); err != nil {
 		return err
 	}
+	if info, err := os.Stat(m.configPath); err == nil {
+		m.hasFile = true
+		m.modTime = info.ModTime()
+		m.fileSize = info.Size()
+	}
 
 	return nil
 }
@@ -233,6 +267,7 @@ func (m *Manager) ConfigPath() string {
 // (e.g. after manual config editing), returns a minimal Project with just
 // the path and a derived name.
 func (m *Manager) CurrentProject() *Project {
+	m.refreshIfModified()
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
@@ -255,6 +290,7 @@ func (m *Manager) CurrentProject() *Project {
 
 // CurrentProjectPath returns the current project path or empty string.
 func (m *Manager) CurrentProjectPath() string {
+	m.refreshIfModified()
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.config.CurrentProject
@@ -262,6 +298,7 @@ func (m *Manager) CurrentProjectPath() string {
 
 // ListProjects returns all known projects, sorted by last opened (most recent first).
 func (m *Manager) ListProjects() []Project {
+	m.refreshIfModified()
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
@@ -372,6 +409,7 @@ func (m *Manager) RemoveProject(path string) error {
 
 // GetProject returns a project by path, or nil if not found.
 func (m *Manager) GetProject(path string) *Project {
+	m.refreshIfModified()
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
@@ -396,6 +434,7 @@ func (m *Manager) HasProject(path string) bool {
 
 // GetProjectByID returns a project by its ID, or nil if not found.
 func (m *Manager) GetProjectByID(id string) *Project {
+	m.refreshIfModified()
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
@@ -418,6 +457,7 @@ func (m *Manager) GetProjectByID(id string) *Project {
 // (then current) project; 8-char strings are tried as IDs; then name
 // match (case-insensitive); then path match. Returns nil if nothing matches.
 func (m *Manager) ResolveProject(identifier string) *Project {
+	m.refreshIfModified()
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
@@ -485,6 +525,7 @@ func (m *Manager) ResolveProject(identifier string) *Project {
 
 // GetDefaultProject returns the default project, or nil if not set.
 func (m *Manager) GetDefaultProject() *Project {
+	m.refreshIfModified()
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
@@ -503,6 +544,7 @@ func (m *Manager) GetDefaultProject() *Project {
 
 // GetDefaultProjectPath returns the default project path or empty string.
 func (m *Manager) GetDefaultProjectPath() string {
+	m.refreshIfModified()
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.config.DefaultProject
