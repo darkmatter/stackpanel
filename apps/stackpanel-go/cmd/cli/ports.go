@@ -9,7 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
+	"strings"
 
 	nixeval "github.com/darkmatter/stackpanel/stackpanel-go/pkg/nixeval"
 	svc "github.com/darkmatter/stackpanel/stackpanel-go/pkg/services"
@@ -17,15 +17,124 @@ import (
 )
 
 // portsConfig is a minimal struct for the fields we need from the evaluated config.
-// We only need projectRoot and projectName — the port computation is done locally
-// via svc.StablePort, not by Nix.
+// We only need the project identifier — the port computation is done locally
+// via svc.BasePort / svc.StablePort, not by Nix.
 type portsConfig struct {
-	ProjectRoot string `json:"projectRoot"`
+	Github      string `json:"github"`
 	ProjectName string `json:"projectName"`
+	Name        string `json:"name"`
+}
+
+var evalPortsConfig = func(ctx context.Context) (portsConfig, error) {
+	b, err := nixeval.EvalOnce(ctx, nixeval.EvalOnceParams{
+		Expression: nixeval.StackpanelConfigPreset,
+	})
+	if err != nil {
+		return portsConfig{}, fmt.Errorf("failed to evaluate config: %w", err)
+	}
+	var config portsConfig
+	if err := json.Unmarshal(b, &config); err != nil {
+		return portsConfig{}, fmt.Errorf("failed to unmarshal config: %w", err)
+	}
+	return config, nil
+}
+
+func projectRepoFromConfig(cfg portsConfig) (string, error) {
+	if cfg.Github != "" {
+		return cfg.Github, nil
+	}
+	if cfg.ProjectName != "" {
+		return cfg.ProjectName, nil
+	}
+	if cfg.Name != "" {
+		return cfg.Name, nil
+	}
+	return "", fmt.Errorf("could not determine project repo or name from config")
+}
+
+// resolvePortTarget parses positional arguments and --repo/--service flags into
+// a (repo, service) pair.
+//
+// Supported forms:
+//   - stack port                         -> ("", "")             current project base port
+//   - stack port postgres                -> ("", "postgres")     current project service port
+//   - stack port foo/bar                 -> ("foo/bar", "")      explicit repo base port
+//   - stack port foo/bar/postgres        -> ("foo/bar", "postgres")
+//   - stack port foo/bar postgres        -> ("foo/bar", "postgres")
+//   - stack port foo/bar --service web   -> ("foo/bar", "web")
+//   - stack port --repo foo/bar          -> ("foo/bar", "")
+//   - stack port --repo foo/bar postgres -> ("foo/bar", "postgres")
+func resolvePortTarget(args []string, repoFlag, serviceFlag string) (string, string, error) {
+	switch len(args) {
+	case 0:
+		return repoFlag, serviceFlag, nil
+	case 1:
+		arg := args[0]
+		if arg == "" {
+			return "", "", fmt.Errorf("argument cannot be empty")
+		}
+		if strings.Contains(arg, "/") {
+			parts := strings.Split(arg, "/")
+			if len(parts) != 2 && len(parts) != 3 {
+				return "", "", fmt.Errorf(
+					"invalid target %q: expected owner/repo or owner/repo/service",
+					arg,
+				)
+			}
+			for _, p := range parts {
+				if p == "" {
+					return "", "", fmt.Errorf(
+						"invalid target %q: expected owner/repo or owner/repo/service",
+						arg,
+					)
+				}
+			}
+			if repoFlag != "" {
+				return "", "", fmt.Errorf("repo specified both as positional argument and --repo flag")
+			}
+			posRepo := parts[0] + "/" + parts[1]
+			posService := ""
+			if len(parts) == 3 {
+				posService = parts[2]
+			}
+			if posService != "" && serviceFlag != "" {
+				return "", "", fmt.Errorf(
+					"service specified both as positional argument and --service flag",
+				)
+			}
+			if posService == "" {
+				posService = serviceFlag
+			}
+			return posRepo, posService, nil
+		}
+		if serviceFlag != "" {
+			if repoFlag != "" {
+				return "", "", fmt.Errorf("repo specified both as positional argument and --repo flag")
+			}
+			return arg, serviceFlag, nil
+		}
+		return repoFlag, arg, nil
+	case 2:
+		posRepo, posService := args[0], args[1]
+		if posRepo == "" || posService == "" {
+			return "", "", fmt.Errorf("repo and service arguments cannot be empty")
+		}
+		if repoFlag != "" {
+			return "", "", fmt.Errorf("repo specified both as positional argument and --repo flag")
+		}
+		if serviceFlag != "" {
+			return "", "", fmt.Errorf(
+				"service specified both as positional argument and --service flag",
+			)
+		}
+		return posRepo, posService, nil
+	default:
+		return "", "", fmt.Errorf("accepts at most 2 arg(s), received %d", len(args))
+	}
 }
 
 var ports = &cobra.Command{
-	Use:   "port",
+	Use:   "port [owner/repo[/service] | service] [service]",
 	Short: "Deterministic stable port assignment for services",
 	Long: `Compute a port using the Stackpanel conventional port assignment algorithm.
 
@@ -57,40 +166,58 @@ To keep it simple, there is no conflict resolution mechanism - if you run into t
 service name or add a prefix to it.
 
 `,
-	Run: func(cmd *cobra.Command, args []string) {
-		service, _ := cmd.Flags().GetString("service")
-		repo, _ := cmd.Flags().GetString("repo")
-		var config portsConfig
-		ctx := context.Background()
-		b, err := nixeval.EvalOnce(ctx, nixeval.EvalOnceParams{
-			Expression: nixeval.StackpanelConfigPreset,
-		})
+	Example: `  # Base port for the current project
+  stack port
+
+  # Service port for the current project
+  stack port postgres
+
+  # Base port for a specific repo (does not require being inside a project)
+  stack port foo/bar
+
+  # Service port for a specific repo
+  stack port foo/bar/postgres
+  stack port foo/bar postgres
+  stack port foo/bar --service postgres`,
+	Args: cobra.MaximumNArgs(2),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		serviceFlag, _ := cmd.Flags().GetString("service")
+		repoFlag, _ := cmd.Flags().GetString("repo")
+
+		repo, service, err := resolvePortTarget(args, repoFlag, serviceFlag)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "failed to evaluate config: %v\n", err)
-			return
+			return err
 		}
-		if err := json.Unmarshal(b, &config); err != nil {
-			fmt.Fprintf(os.Stderr, "failed to unmarshal config: %v\n", err)
-			return
+
+		if repo == "" {
+			ctx := cmd.Context()
+			if ctx == nil {
+				ctx = context.Background()
+			}
+			config, err := evalPortsConfig(ctx)
+			if err != nil {
+				return err
+			}
+			repo, err = projectRepoFromConfig(config)
+			if err != nil {
+				return err
+			}
 		}
-		// --repo and --service flags allow computing ports for a different
-		// project/service without being inside that project's devshell.
-		rk := config.ProjectRoot
-		if repo != "" {
-			rk = repo
-		}
-		k := config.ProjectName
+
+		var port int
 		if service != "" {
-			k = service
+			port = svc.StablePort(repo, service)
+		} else {
+			port = svc.BasePort(repo)
 		}
-		port := svc.StablePort(rk, k)
-		os.Stdout.WriteString(fmt.Sprintf("%d\n", port))
+		_, err = fmt.Fprintf(cmd.OutOrStdout(), "%d\n", port)
+		return err
 	},
 }
 
 func init() {
 	ports.Flags().
-		String("repo", "", "git repo formatterd as `owner/repo` to use for port computation")
+		String("repo", "", "git repo formatted as `owner/repo` to use for port computation")
 	ports.Flags().String("service", "", "service name to use for port computation")
 	rootCmd.AddCommand(ports)
 }

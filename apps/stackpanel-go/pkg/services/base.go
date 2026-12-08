@@ -295,6 +295,14 @@ func computeOverRange(
 	return min + int(roundedOffset)
 }
 
+// BasePort computes the deterministic base port (a multiple of PortMod in
+// [PortMin, PortMax)) for a repository or project key.
+//
+//	BasePort("darkmatter/stackpanel") // 5700
+func BasePort(reposlug string) int {
+	return computeOverRange(reposlug, PortMin, PortMax, PortMod)
+}
+
 // StablePort computes a deterministic port for a service within a project's
 // port range. The two-level hashing gives each project a 100-port block, then
 // assigns individual services within that block.
@@ -304,7 +312,7 @@ func StablePort(
 	reposlug string, // e.g., "darkmatter/stackpanel"
 	service string, // e.g., "postgres"
 ) int {
-	prange := computeOverRange(reposlug, PortMin, PortMax, PortMod)
+	prange := BasePort(reposlug)
 	return computeOverRange(
 		service,
 		prange,

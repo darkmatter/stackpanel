@@ -52,6 +52,33 @@ func Test_computeOverRange(t *testing.T) {
 	}
 }
 
+func TestBasePort(t *testing.T) {
+	tests := []struct {
+		name     string
+		reposlug string
+		want     int
+	}{
+		{
+			name:     "hello",
+			reposlug: "hello",
+			want:     5800,
+		},
+		{
+			name:     "darkmatter/stackpanel",
+			reposlug: "darkmatter/stackpanel",
+			want:     5700,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := BasePort(tt.reposlug)
+			if got != tt.want {
+				t.Errorf("BasePort(%q) = %v, want %v", tt.reposlug, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestStablePort(t *testing.T) {
 	tests := []struct {
 		name string // description of this test case
