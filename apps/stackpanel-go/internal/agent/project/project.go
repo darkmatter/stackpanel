@@ -297,9 +297,8 @@ func ValidateProjectWithOptions(
 		return result
 	}
 
-	// Check for .git directory
-	gitPath := filepath.Join(projectPath, ".git")
-	if _, err := os.Stat(gitPath); os.IsNotExist(err) {
+	// Check for .git / .jj repository (direct or enclosing) or existing .stack/config.nix
+	if !hasRepoOrStackpanelMarker(projectPath) {
 		result.Error = ErrNotGitRepo
 		return result
 	}
@@ -743,12 +742,37 @@ func QuickValidate(projectPath string) error {
 		return fmt.Errorf("path is not a directory")
 	}
 
-	gitPath := filepath.Join(projectPath, ".git")
-	if _, err := os.Stat(gitPath); os.IsNotExist(err) {
+	if !hasRepoOrStackpanelMarker(projectPath) {
 		return ErrNotGitRepo
 	}
 
 	return nil
+}
+
+// hasRepoOrStackpanelMarker returns true if projectPath already contains
+// .stack/config.nix, or has a .git / .jj directory/file either directly or in
+// an enclosing parent repository (stopping before $HOME and filesystem root).
+func hasRepoOrStackpanelMarker(projectPath string) bool {
+	if _, err := os.Stat(filepath.Join(projectPath, ".stack", "config.nix")); err == nil {
+		return true
+	}
+	home, _ := os.UserHomeDir()
+	if home != "" {
+		home = filepath.Clean(home)
+	}
+	dir := filepath.Clean(projectPath)
+	for {
+		for _, marker := range []string{".git", ".jj"} {
+			if _, err := os.Stat(filepath.Join(dir, marker)); err == nil {
+				return true
+			}
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir || (home != "" && parent == home) {
+			return false
+		}
+		dir = parent
+	}
 }
 
 // DetectProject walks up from the current directory looking for a Stackpanel project.

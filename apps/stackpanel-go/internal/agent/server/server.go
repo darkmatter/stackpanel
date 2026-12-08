@@ -12,6 +12,8 @@ import (
 	"fmt"
 	"html/template"
 	"net/http"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -59,6 +61,8 @@ type Server struct {
 	// shellManager tracks whether the devshell is stale (nix files changed
 	// since last build) and handles rebuild orchestration.
 	shellManager *ShellManager
+
+	projectSwitchMu sync.Mutex
 
 	done     chan struct{} // closed by Stop
 	stopOnce sync.Once
@@ -490,11 +494,41 @@ func (s *Server) evictIdleRuntimes() {
 	}
 }
 
-// requireProject is middleware that ensures a project is open before handling the request.
-// Returns 428 Precondition Required so the web UI can detect "no project" state
-// and show the project picker instead of a generic error.
+// requireProject is middleware that ensures a project is resolved and open
+// before handling legacy REST requests. It honors the X-Stackpanel-Project
+// header and ?project= query parameter so the global multi-project daemon
+// automatically activates the requested repository on demand.
+// Returns 428 Precondition Required only when no project can be resolved.
 func (s *Server) requireProject(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		// Setup verification evaluates the session's repository directly without
+		// needing a single global current project.
+		if r.URL.Path == "/api/nix/config" && r.Method == http.MethodGet &&
+			strings.TrimSpace(r.URL.Query().Get("setup")) != "" {
+			next(w, r)
+			return
+		}
+
+		projectID := strings.TrimSpace(r.Header.Get(projectHeader))
+		if projectID == "" {
+			projectID = strings.TrimSpace(r.URL.Query().Get("project"))
+		}
+
+		if s.projectMgr != nil && (projectID != "" || s.config.ProjectRoot == "") {
+			if root, err := s.resolveProjectRoot(projectID); err == nil && root != "" {
+				s.projectSwitchMu.Lock()
+				if filepath.Clean(s.config.ProjectRoot) != filepath.Clean(root) {
+					s.config.ProjectRoot = root
+					if s.runtimes != nil {
+						if err := s.reinitializeExecutor(); err != nil {
+							log.Warn().Err(err).Str("project_root", root).Msg("Failed to activate project runtime for REST request")
+						}
+					}
+				}
+				s.projectSwitchMu.Unlock()
+			}
+		}
+
 		if s.config.ProjectRoot == "" {
 			s.writeAPI(w, http.StatusPreconditionRequired, map[string]any{
 				"error":   "no_project",

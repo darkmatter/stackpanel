@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -106,5 +107,56 @@ func TestResolveProjectRootFallsBackToCurrentThenDefault(t *testing.T) {
 	s.config.ProjectRoot = "/p/current"
 	if got, err := s.resolveProjectRoot(""); err != nil || got != "/p/current" {
 		t.Errorf("no header, current set: got %q, %v; want the current project first", got, err)
+	}
+}
+
+func TestRequireProjectActivatesFromHeaderOnGlobalDaemon(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo, err := os.MkdirTemp(home, ".stackpanel-rest-proj-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(repo) })
+	if err := os.MkdirAll(filepath.Join(repo, ".stack"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, ".stack", "config.nix"), []byte("{ enable = true; }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("STACKPANEL_USER_CONFIG", filepath.Join(t.TempDir(), "config.yaml"))
+	mgr, err := project.NewManager(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	added, err := mgr.UserConfigManager().AddProject(repo, "figment")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s := &Server{config: &config.Config{}, projectMgr: mgr}
+	called := false
+	handler := s.requireProject(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		w.WriteHeader(http.StatusOK)
+	})
+
+	// Without project header/query and no default, still returns 428.
+	rec := httptest.NewRecorder()
+	handler(rec, httptest.NewRequest(http.MethodGet, "/api/healthchecks", nil))
+	if rec.Code != http.StatusPreconditionRequired || called {
+		t.Fatalf("without project header: code=%d called=%v, want 428", rec.Code, called)
+	}
+
+	// With X-Stackpanel-Project header, activates the registered project on demand.
+	rec = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/healthchecks", nil)
+	req.Header.Set("X-Stackpanel-Project", added.ID)
+	handler(rec, req)
+	if rec.Code != http.StatusOK || !called || s.config.ProjectRoot != repo {
+		t.Fatalf("with project header: code=%d called=%v root=%q, want 200 and %q", rec.Code, called, s.config.ProjectRoot, repo)
 	}
 }
