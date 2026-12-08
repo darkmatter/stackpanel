@@ -22,3 +22,6 @@
 ## 2026-12-07 — commit proposal: setup agent credentials
 - The proposal "feat(stackpanel-go): Added Pi credential prompts during setup" is too narrow. `ensureSetupAgentCredentials` also prompts for keys when the agent is codex, claude, or auto, and persists them to ~/.config/stackpanel/credentials.json. Advised a broader summary.
 - Checked file permissions: writeSetupJSON uses os.CreateTemp (0600) inside a 0700 directory, so the plaintext key file is not world-readable. No duplicated logic found; it reuses the existing readSetupJSON/writeSetupJSON helpers and userconfig.GetConfigPath.
+
+## 2026-12-07 commit proposal (setup agent credentials + service install)
+- 3-way split (credentials/models feature, service-install takeover fix, advisor log) sound; groupings match file coupling. Summaries past tense + capitalized again ("Added", "Replaced", "Logged"), 5th recurrence; AGENTS.md examples use lowercase imperative. Advised rewording.
