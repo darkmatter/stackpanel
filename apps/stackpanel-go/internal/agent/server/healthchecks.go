@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -113,15 +114,23 @@ type HealthSummary struct {
 	LastUpdated   string                   `json:"lastUpdated"`
 }
 
-// healthcheckCache stores the last healthcheck results
+// healthcheckCache stores the last healthcheck results keyed by cleaned
+// project root and check ID so multi-project requests never collide.
 type healthcheckCache struct {
 	mu          sync.RWMutex
-	results     map[string]*HealthcheckResult
+	results     map[string]map[string]*HealthcheckResult
 	lastUpdated time.Time
 }
 
 var globalHealthcheckCache = &healthcheckCache{
-	results: make(map[string]*HealthcheckResult),
+	results: make(map[string]map[string]*HealthcheckResult),
+}
+
+func (s *Server) healthcheckCacheKey() string {
+	if s.config == nil || s.config.ProjectRoot == "" {
+		return ""
+	}
+	return filepath.Clean(s.config.ProjectRoot)
 }
 
 // handleHealthchecks handles healthcheck-related API requests
@@ -248,7 +257,8 @@ func (s *Server) handleRunHealthchecks(w http.ResponseWriter, r *http.Request) {
 			checkIDs[i] = c.ID
 		}
 		s.broadcastSSE(SSEEvent{
-			Event: "healthchecks.running",
+			ProjectRoot: s.config.ProjectRoot,
+			Event:       "healthchecks.running",
 			Data: map[string]any{
 				"checkIds": checkIDs,
 				"module":   module,
@@ -276,8 +286,9 @@ func (s *Server) handleRunHealthchecks(w http.ResponseWriter, r *http.Request) {
 
 	// Broadcast final summary SSE event
 	s.broadcastSSE(SSEEvent{
-		Event: "healthchecks.updated",
-		Data:  summary,
+		ProjectRoot: s.config.ProjectRoot,
+		Event:       "healthchecks.updated",
+		Data:        summary,
 	})
 
 	s.writeAPI(w, http.StatusOK, summary)
@@ -585,8 +596,9 @@ func (s *Server) runHealthchecksParallelStreaming(
 
 			// Broadcast individual result immediately
 			s.broadcastSSE(SSEEvent{
-				Event: "healthcheck.result",
-				Data:  result,
+				ProjectRoot: s.config.ProjectRoot,
+				Event:       "healthcheck.result",
+				Data:        result,
 			})
 		}(i, check)
 	}
@@ -777,17 +789,29 @@ func (s *Server) buildHealthSummaryFromResults(
 	return summary
 }
 
-// getCachedResult retrieves a cached healthcheck result
+// getCachedResult retrieves a shallow copy of a cached healthcheck result for
+// the current project so callers can safely attach definitions without racing.
 func (s *Server) getCachedResult(checkID string) *HealthcheckResult {
+	projectKey := s.healthcheckCacheKey()
 	globalHealthcheckCache.mu.RLock()
 	defer globalHealthcheckCache.mu.RUnlock()
-	return globalHealthcheckCache.results[checkID]
+	res := globalHealthcheckCache.results[projectKey][checkID]
+	if res == nil {
+		return nil
+	}
+	copyRes := *res
+	return &copyRes
 }
 
-// cacheResult stores a healthcheck result in the cache
+// cacheResult stores a healthcheck result in the per-project cache.
 func (s *Server) cacheResult(result *HealthcheckResult) {
+	projectKey := s.healthcheckCacheKey()
+	copyRes := *result
 	globalHealthcheckCache.mu.Lock()
 	defer globalHealthcheckCache.mu.Unlock()
-	globalHealthcheckCache.results[result.CheckID] = result
+	if globalHealthcheckCache.results[projectKey] == nil {
+		globalHealthcheckCache.results[projectKey] = make(map[string]*HealthcheckResult)
+	}
+	globalHealthcheckCache.results[projectKey][result.CheckID] = &copyRes
 	globalHealthcheckCache.lastUpdated = time.Now()
 }

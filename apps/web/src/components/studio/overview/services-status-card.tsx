@@ -109,20 +109,16 @@ function ServiceList({ services }: { services: Service[] }) {
 }
 
 export function ServicesStatusCard() {
-  const { isConnected, selectedProjectId } = useAgentContext();
+  const { isConnected } = useAgentContext();
   const config = useNixConfigQuery();
   const processes = useProcesses();
-  // GetProcesses observes the agent's local process-compose instance, not
-  // an explicitly selected project's instance. Never join the two by ID.
-  const processError = selectedProjectId
-    ? "the process monitor is agent-wide, not scoped to the selected project"
-    : processes.error?.message || processes.data?.error;
+  const processError = processes.error?.message || processes.data?.error;
   const live = !processError && processes.data?.available;
   const services =
     isConnected && !config.error && config.data?.config
       ? configuredServices(config.data.config, live ? (processes.data?.processes ?? []) : [])
       : null;
-  const refreshing = config.isFetching || (!selectedProjectId && processes.isFetching);
+  const refreshing = config.isFetching || processes.isFetching;
   const running = services?.filter((service) => service.status === "running").length ?? 0;
   const allObserved =
     !!services?.length && services.every((service) => service.status !== "unknown");
@@ -144,7 +140,7 @@ export function ServicesStatusCard() {
           size="sm"
           className="size-8 p-0"
           disabled={!isConnected || refreshing}
-          onClick={() => Promise.all([config.refetch(), !selectedProjectId && processes.refetch()])}
+          onClick={() => Promise.all([config.refetch(), processes.refetch()])}
         >
           <RefreshCw className={cn("size-4", refreshing && "animate-spin")} />
         </Button>
@@ -166,7 +162,7 @@ export function ServicesStatusCard() {
           </p>
         ) : (
           <>
-            {!selectedProjectId && processes.isLoading ? (
+            {processes.isLoading ? (
               <p role="status" className="text-muted-foreground">
                 Loading live service status…
               </p>

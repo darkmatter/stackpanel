@@ -2,19 +2,25 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 
 	"connectrpc.com/connect"
 
+	gopb "github.com/darkmatter/stackpanel/packages/proto/gen/gopb"
 	agentv1 "github.com/darkmatter/stackpanel/packages/proto/gen/gopb/stackpanel/agent/v1"
 	"github.com/darkmatter/stackpanel/packages/proto/gen/gopb/stackpanel/agent/v1/agentv1connect"
 	"github.com/darkmatter/stackpanel/stackpanel-go/internal/agent/config"
 	"github.com/darkmatter/stackpanel/stackpanel-go/internal/agent/project"
+	sharedexec "github.com/darkmatter/stackpanel/stackpanel-go/pkg/exec"
 )
 
 // TestProjectInterceptorRunsRequestsAgainstTheResolvedProject mounts
@@ -110,12 +116,366 @@ func TestResolveProjectRootFallsBackToCurrentThenDefault(t *testing.T) {
 	}
 }
 
-func TestRequireProjectActivatesFromHeaderOnGlobalDaemon(t *testing.T) {
+func TestRequireProjectScopesPerRequestWithoutMutatingServer(t *testing.T) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		t.Fatal(err)
 	}
-	repo, err := os.MkdirTemp(home, ".stackpanel-rest-proj-*")
+	repoA := createMinimalStackpanelRepo(t, home, ".stackpanel-rest-a-*")
+	repoB := createMinimalStackpanelRepo(t, home, ".stackpanel-rest-b-*")
+
+	t.Setenv("STACKPANEL_USER_CONFIG", filepath.Join(t.TempDir(), "config.yaml"))
+	mgr, err := project.NewManager(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	projA, err := mgr.UserConfigManager().AddProject(repoA, "alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	projB, err := mgr.UserConfigManager().AddProject(repoB, "beta")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s := &Server{
+		config:    &config.Config{},
+		projectMgr: mgr,
+		currentMu: &sync.RWMutex{},
+		sse:       newSSEHub(),
+	}
+	s.runtimes = newRuntimeRegistry(s)
+	s.runtimes.create = func(root string) (*projectRuntime, error) {
+		ex, err := sharedexec.NewWithoutDevshell(root, nil)
+		if err != nil {
+			return nil, err
+		}
+		return s.newProjectRuntime(root, ex), nil
+	}
+	s.runtimes.watch = func(*projectRuntime) error { return nil }
+
+	var seenRoot string
+	handler := s.requireProject(func(scoped *Server, w http.ResponseWriter, r *http.Request) {
+		seenRoot = scoped.config.ProjectRoot
+		w.WriteHeader(http.StatusOK)
+	})
+
+	// Without project header/query and no default, returns 428.
+	rec := httptest.NewRecorder()
+	handler(rec, httptest.NewRequest(http.MethodGet, "/api/healthchecks", nil))
+	if rec.Code != http.StatusPreconditionRequired || seenRoot != "" {
+		t.Fatalf("without project header: code=%d seenRoot=%q, want 428", rec.Code, seenRoot)
+	}
+
+	// Unknown explicit project ID returns 404.
+	rec = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/healthchecks", nil)
+	req.Header.Set("X-Stackpanel-Project", "does-not-exist")
+	handler(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown project header: code=%d, want 404", rec.Code)
+	}
+
+	// Valid X-Stackpanel-Project scopes the request without mutating parent Server.
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/healthchecks", nil)
+	req.Header.Set("X-Stackpanel-Project", projA.ID)
+	handler(rec, req)
+	if rec.Code != http.StatusOK || seenRoot != repoA {
+		t.Fatalf("with project header: code=%d seenRoot=%q, want 200 and %q", rec.Code, seenRoot, repoA)
+	}
+	if s.config.ProjectRoot != "" {
+		t.Fatalf("parent Server.config.ProjectRoot mutated to %q, want empty", s.config.ProjectRoot)
+	}
+
+	// Query param ?project= also scopes the request.
+	rec = httptest.NewRecorder()
+	handler(rec, httptest.NewRequest(http.MethodGet, "/api/healthchecks?project="+projB.ID, nil))
+	if rec.Code != http.StatusOK || seenRoot != repoB {
+		t.Fatalf("with project query: code=%d seenRoot=%q, want 200 and %q", rec.Code, seenRoot, repoB)
+	}
+	if s.config.ProjectRoot != "" {
+		t.Fatalf("parent Server.config.ProjectRoot mutated to %q, want empty", s.config.ProjectRoot)
+	}
+}
+
+func TestLegacyRESTConcurrentMultiProjectIsolation(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	repoA := createMinimalStackpanelRepo(t, home, ".stackpanel-conc-a-*")
+	repoB := createMinimalStackpanelRepo(t, home, ".stackpanel-conc-b-*")
+	if err := os.WriteFile(filepath.Join(repoA, "marker.txt"), []byte("from-repo-a"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoB, "marker.txt"), []byte("from-repo-b"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("STACKPANEL_USER_CONFIG", filepath.Join(t.TempDir(), "config.yaml"))
+	mgr, err := project.NewManager(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	projA, err := mgr.UserConfigManager().AddProject(repoA, "repo-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	projB, err := mgr.UserConfigManager().AddProject(repoB, "repo-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s := &Server{
+		config:     &config.Config{},
+		projectMgr: mgr,
+		currentMu:  &sync.RWMutex{},
+		sse:        newSSEHub(),
+	}
+	s.runtimes = newRuntimeRegistry(s)
+	s.runtimes.create = func(root string) (*projectRuntime, error) {
+		ex, err := sharedexec.NewWithoutDevshell(root, nil)
+		if err != nil {
+			return nil, err
+		}
+		return s.newProjectRuntime(root, ex), nil
+	}
+	s.runtimes.watch = func(*projectRuntime) error { return nil }
+
+	filesHandler := s.requireProject((*Server).handleFiles)
+	agentSvc := NewAgentServiceServer(s)
+
+	var wg sync.WaitGroup
+	errCh := make(chan error, 80)
+	for range 20 {
+		for _, tc := range []struct {
+			id, wantRoot, wantName, wantContent string
+		}{
+			{projA.ID, repoA, "repo-a", "from-repo-a"},
+			{projB.ID, repoB, "repo-b", "from-repo-b"},
+		} {
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				rec := httptest.NewRecorder()
+				req := httptest.NewRequest(http.MethodGet, "/api/files?path=marker.txt", nil)
+				req.Header.Set(projectHeader, tc.id)
+				filesHandler(rec, req)
+				if rec.Code != http.StatusOK {
+					errCh <- fmt.Errorf("/api/files %s: status %d", tc.id, rec.Code)
+					return
+				}
+				var body struct {
+					Data struct {
+						Content string `json:"content"`
+					} `json:"data"`
+				}
+				if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+					errCh <- err
+					return
+				}
+				if body.Data.Content != tc.wantContent {
+					errCh <- fmt.Errorf("/api/files %s: got %q, want %q", tc.id, body.Data.Content, tc.wantContent)
+				}
+			}()
+			go func() {
+				defer wg.Done()
+				req := connect.NewRequest(&gopb.GetProjectRequest{})
+				req.Header().Set(projectHeader, tc.id)
+				resp, err := agentSvc.GetProject(context.Background(), req)
+				if err != nil {
+					errCh <- fmt.Errorf("GetProject %s: %v", tc.id, err)
+					return
+				}
+				if resp.Msg.GetProject().GetPath() != tc.wantRoot || resp.Msg.GetProject().GetName() != tc.wantName {
+					errCh <- fmt.Errorf("GetProject %s: got (%q, %q), want (%q, %q)",
+						tc.id, resp.Msg.GetProject().GetPath(), resp.Msg.GetProject().GetName(), tc.wantRoot, tc.wantName)
+				}
+			}()
+		}
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Error(err)
+	}
+	if s.currentProjectRoot() != "" {
+		t.Errorf("parent server ProjectRoot mutated to %q", s.currentProjectRoot())
+	}
+}
+
+func TestWithOptionalProjectBehavior(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := createMinimalStackpanelRepo(t, home, ".stackpanel-opt-*")
+
+	t.Setenv("STACKPANEL_USER_CONFIG", filepath.Join(t.TempDir(), "config.yaml"))
+	mgr, err := project.NewManager(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	proj, err := mgr.UserConfigManager().AddProject(repo, "opt")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s := &Server{
+		config:     &config.Config{},
+		projectMgr: mgr,
+		currentMu:  &sync.RWMutex{},
+	}
+
+	var gotRoot string
+	handler := s.withOptionalProject(func(scoped *Server, w http.ResponseWriter, r *http.Request) {
+		gotRoot = scoped.config.ProjectRoot
+		w.WriteHeader(http.StatusOK)
+	})
+
+	// No project selected and no header: falls through unscoped.
+	rec := httptest.NewRecorder()
+	handler(rec, httptest.NewRequest(http.MethodGet, "/api/security/status", nil))
+	if rec.Code != http.StatusOK || gotRoot != "" {
+		t.Fatalf("unscoped optional: code=%d root=%q, want 200 and empty", rec.Code, gotRoot)
+	}
+
+	// Explicit valid project header: scoped to that project.
+	rec = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/security/status", nil)
+	req.Header.Set(projectHeader, proj.ID)
+	handler(rec, req)
+	if rec.Code != http.StatusOK || gotRoot != repo {
+		t.Fatalf("scoped optional: code=%d root=%q, want 200 and %q", rec.Code, gotRoot, repo)
+	}
+
+	// Explicit unknown project ID: fails closed with 404.
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/security/status", nil)
+	req.Header.Set(projectHeader, "missing-id")
+	handler(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown optional project: code=%d, want 404", rec.Code)
+	}
+}
+
+func TestProcessComposePortAndCachesAreProjectScoped(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	repoA := createMinimalStackpanelRepo(t, home, ".stackpanel-pc-a-*")
+	repoB := createMinimalStackpanelRepo(t, home, ".stackpanel-pc-b-*")
+
+	pcServerA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"name":"svc-a","status":"Running","is_running":true}]}`))
+	}))
+	defer pcServerA.Close()
+	pcServerB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"name":"svc-b","status":"Running","is_running":true}]}`))
+	}))
+	defer pcServerB.Close()
+
+	portA := mustURLPort(t, pcServerA.URL)
+	portB := mustURLPort(t, pcServerB.URL)
+
+	writeStackpanelProfileJSON(t, repoA, portA)
+	writeStackpanelProfileJSON(t, repoB, portB)
+
+	t.Setenv("STACKPANEL_USER_CONFIG", filepath.Join(t.TempDir(), "config.yaml"))
+	t.Setenv("STACKPANEL_ROOT", repoA)
+	t.Setenv("PC_PORT_NUM", portA)
+
+	mgr, err := project.NewManager(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	projA, err := mgr.UserConfigManager().AddProject(repoA, "pc-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	projB, err := mgr.UserConfigManager().AddProject(repoB, "pc-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s := &Server{
+		config:     &config.Config{},
+		projectMgr: mgr,
+		currentMu:  &sync.RWMutex{},
+	}
+	s.runtimes = newRuntimeRegistry(s)
+	s.runtimes.create = func(root string) (*projectRuntime, error) {
+		ex, err := sharedexec.NewWithoutDevshell(root, nil)
+		if err != nil {
+			return nil, err
+		}
+		return s.newProjectRuntime(root, ex), nil
+	}
+	s.runtimes.watch = func(*projectRuntime) error { return nil }
+
+	// Connect-RPC GetProcesses must hit each project's own process-compose port.
+	agentSvc := NewAgentServiceServer(s)
+	for _, tc := range []struct{ id, wantSvc string }{
+		{projA.ID, "svc-a"},
+		{projB.ID, "svc-b"},
+	} {
+		req := connect.NewRequest(&gopb.GetProcessesRequest{})
+		req.Header().Set(projectHeader, tc.id)
+		resp, err := agentSvc.GetProcesses(context.Background(), req)
+		if err != nil {
+			t.Fatalf("GetProcesses(%s): %v", tc.id, err)
+		}
+		if !resp.Msg.GetAvailable() || len(resp.Msg.GetProcesses()) != 1 || resp.Msg.GetProcesses()[0].GetName() != tc.wantSvc {
+			t.Fatalf("GetProcesses(%s): got %+v, want %q", tc.id, resp.Msg, tc.wantSvc)
+		}
+	}
+
+	// REST /api/process-compose/processes must also hit each project's own port.
+	pcHandler := s.requireProject((*Server).handleProcessComposeProcesses)
+	for _, tc := range []struct{ id, wantSvc string }{
+		{projA.ID, "svc-a"},
+		{projB.ID, "svc-b"},
+	} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/api/process-compose/processes", nil)
+		req.Header.Set(projectHeader, tc.id)
+		pcHandler(rec, req)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), tc.wantSvc) {
+			t.Fatalf("REST processes(%s): code=%d body=%s, want %q", tc.id, rec.Code, rec.Body.String(), tc.wantSvc)
+		}
+	}
+
+	// Legacy config and healthcheck caches must not bleed across projects.
+	InvalidateConfigCache()
+	scopedA := s.forRoot(repoA)
+	scopedB := s.forRoot(repoB)
+	scopedA.cacheConfig(map[string]any{"name": "alpha"})
+	scopedB.cacheConfig(map[string]any{"name": "beta"})
+	globalConfigCache.mu.RLock()
+	gotA := globalConfigCache.entries[filepath.Clean(repoA)].config["name"]
+	gotB := globalConfigCache.entries[filepath.Clean(repoB)].config["name"]
+	globalConfigCache.mu.RUnlock()
+	if gotA != "alpha" || gotB != "beta" {
+		t.Fatalf("config cache bled across projects: A=%v B=%v", gotA, gotB)
+	}
+
+	scopedA.cacheResult(&HealthcheckResult{CheckID: "db", Status: HealthStatusHealthy})
+	scopedB.cacheResult(&HealthcheckResult{CheckID: "db", Status: HealthStatusUnhealthy})
+	if resA := scopedA.getCachedResult("db"); resA == nil || resA.Status != HealthStatusHealthy {
+		t.Fatalf("healthcheck cache A: got %+v, want healthy", resA)
+	}
+	if resB := scopedB.getCachedResult("db"); resB == nil || resB.Status != HealthStatusUnhealthy {
+		t.Fatalf("healthcheck cache B: got %+v, want unhealthy", resB)
+	}
+}
+
+func createMinimalStackpanelRepo(t *testing.T, parent, pattern string) string {
+	t.Helper()
+	repo, err := os.MkdirTemp(parent, pattern)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,37 +486,26 @@ func TestRequireProjectActivatesFromHeaderOnGlobalDaemon(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repo, ".stack", "config.nix"), []byte("{ enable = true; }\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	return repo
+}
 
-	t.Setenv("STACKPANEL_USER_CONFIG", filepath.Join(t.TempDir(), "config.yaml"))
-	mgr, err := project.NewManager(t.TempDir())
+func mustURLPort(t *testing.T, rawURL string) string {
+	t.Helper()
+	u, err := url.Parse(rawURL)
 	if err != nil {
 		t.Fatal(err)
 	}
-	added, err := mgr.UserConfigManager().AddProject(repo, "figment")
-	if err != nil {
+	return u.Port()
+}
+
+func writeStackpanelProfileJSON(t *testing.T, repo, pcPort string) {
+	t.Helper()
+	profileDir := filepath.Join(repo, ".stack", "profile")
+	if err := os.MkdirAll(profileDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-
-	s := &Server{config: &config.Config{}, projectMgr: mgr}
-	called := false
-	handler := s.requireProject(func(w http.ResponseWriter, r *http.Request) {
-		called = true
-		w.WriteHeader(http.StatusOK)
-	})
-
-	// Without project header/query and no default, still returns 428.
-	rec := httptest.NewRecorder()
-	handler(rec, httptest.NewRequest(http.MethodGet, "/api/healthchecks", nil))
-	if rec.Code != http.StatusPreconditionRequired || called {
-		t.Fatalf("without project header: code=%d called=%v, want 428", rec.Code, called)
-	}
-
-	// With X-Stackpanel-Project header, activates the registered project on demand.
-	rec = httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/api/healthchecks", nil)
-	req.Header.Set("X-Stackpanel-Project", added.ID)
-	handler(rec, req)
-	if rec.Code != http.StatusOK || !called || s.config.ProjectRoot != repo {
-		t.Fatalf("with project header: code=%d called=%v root=%q, want 200 and %q", rec.Code, called, s.config.ProjectRoot, repo)
+	content := fmt.Sprintf(`{"processComposePort":%s}`, pcPort)
+	if err := os.WriteFile(filepath.Join(profileDir, "stackpanel.json"), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
 	}
 }

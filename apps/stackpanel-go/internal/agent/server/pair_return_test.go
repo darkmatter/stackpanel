@@ -18,7 +18,7 @@ func TestPairRedeemRequiresExactProof(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &Server{config: &config.Config{}, jwtManager: jwt}
+	s := &Server{config: &config.Config{}, jwtManager: jwt, pairReturns: &pairReturnStore{}}
 	const agent = "http://localhost:9876"
 	grant := pairReturnGrant{
 		origin:   "http://localhost:3000",

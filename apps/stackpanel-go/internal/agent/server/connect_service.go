@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"strings"
 
 	"connectrpc.com/connect"
 	gopb "github.com/darkmatter/stackpanel/packages/proto/gen/gopb"
@@ -29,25 +30,39 @@ func NewAgentServiceServer(s *Server) *AgentServiceServer {
 // Project
 // =============================================================================
 
-// GetProject returns the currently active project and its well-known directory paths.
+// GetProject returns the request's resolved project (from X-Stackpanel-Project,
+// falling back to current/default) and its well-known directory paths.
 // The .stack/ subdirectories follow a fixed layout: data/, gen/, state/, secrets/.
 func (s *AgentServiceServer) GetProject(
 	ctx context.Context,
 	req *connect.Request[gopb.GetProjectRequest],
 ) (*connect.Response[gopb.GetProjectResponse], error) {
-	proj, err := s.server.projectMgr.CurrentProject()
-	if err != nil || proj == nil {
-		return nil, connect.NewError(
-			connect.CodeNotFound,
-			fmt.Errorf("no project selected"),
-		)
+	projectID := strings.TrimSpace(req.Header().Get(projectHeader))
+	root, err := s.server.resolveProjectRoot(projectID)
+	if err != nil {
+		if projectID == "" && connect.CodeOf(err) == connect.CodeFailedPrecondition {
+			return nil, connect.NewError(
+				connect.CodeNotFound,
+				fmt.Errorf("no project selected"),
+			)
+		}
+		return nil, err
 	}
 
-	homeDir := filepath.Join(proj.Path, ".stack")
+	name := filepath.Base(root)
+	if s.server.projectMgr != nil {
+		if ucm := s.server.projectMgr.UserConfigManager(); ucm != nil {
+			if p := ucm.GetProject(root); p != nil && p.Name != "" {
+				name = p.Name
+			}
+		}
+	}
+
+	homeDir := filepath.Join(root, ".stack")
 	return connect.NewResponse(&gopb.GetProjectResponse{
 		Project: &gopb.Project{
-			Path:   proj.Path,
-			Name:   proj.Name,
+			Path:   root,
+			Name:   name,
 			Github: "", // TODO: Read from nix config
 			Dirs: &gopb.Directories{
 				Home:    homeDir,
@@ -68,7 +83,12 @@ func (s *AgentServiceServer) Exec(
 	ctx context.Context,
 	req *connect.Request[gopb.ExecRequest],
 ) (*connect.Response[gopb.ExecResponse], error) {
-	cwd := s.server.config.ProjectRoot
+	rt, err := s.server.requestRuntime(req.Header())
+	if err != nil {
+		return nil, err
+	}
+
+	cwd := rt.root
 	if req.Msg.Cwd != "" {
 		cwd = req.Msg.Cwd
 	}
@@ -79,7 +99,7 @@ func (s *AgentServiceServer) Exec(
 		env = append(env, fmt.Sprintf("%s=%s", k, v))
 	}
 
-	res, err := s.server.exec.RunWithOptions(req.Msg.Command, cwd, env, req.Msg.Args...)
+	res, err := rt.exec.RunWithOptions(req.Msg.Command, cwd, env, req.Msg.Args...)
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInternal, err)
 	}

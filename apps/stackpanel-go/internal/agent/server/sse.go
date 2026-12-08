@@ -7,11 +7,23 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/darkmatter/stackpanel/stackpanel-go/internal/setupsession"
 	"github.com/rs/zerolog/log"
 )
+
+// sseHub owns the active SSE subscriber registry behind a pointer so
+// request-scoped Server copies share subscriptions without copying a mutex.
+type sseHub struct {
+	mu          sync.RWMutex
+	subscribers map[chan SSEEvent]sseScope
+}
+
+func newSSEHub() *sseHub {
+	return &sseHub{subscribers: make(map[chan SSEEvent]sseScope)}
+}
 
 const moduleDevDiagnosticsEvent = "module.dev.diagnostics"
 
@@ -54,7 +66,7 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 	setupID := r.URL.Query().Get("setup")
 	projectID := r.URL.Query().Get("project")
 	connectionID := ""
-	root := s.config.ProjectRoot
+	root := s.currentProjectRoot()
 	if setupID != "" {
 		session, err := s.validateSetupRequest(r, setupID)
 		if err != nil {
@@ -125,9 +137,11 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 
 	// Cleanup on disconnect
 	defer func() {
-		s.sseSubscribersMu.Lock()
-		delete(s.sseSubscribers, eventChan)
-		s.sseSubscribersMu.Unlock()
+		if s.sse != nil {
+			s.sse.mu.Lock()
+			delete(s.sse.subscribers, eventChan)
+			s.sse.mu.Unlock()
+		}
 		close(eventChan)
 	}()
 
@@ -215,9 +229,15 @@ func (s *Server) subscribeSSE(scope sseScope, fw *FlakeWatcher) chan SSEEvent {
 		fw.mu.RLock()
 		defer fw.mu.RUnlock()
 	}
-	s.sseSubscribersMu.Lock()
-	defer s.sseSubscribersMu.Unlock()
-	s.sseSubscribers[ch] = scope
+	if s.sse == nil {
+		return ch
+	}
+	s.sse.mu.Lock()
+	defer s.sse.mu.Unlock()
+	if s.sse.subscribers == nil {
+		s.sse.subscribers = make(map[chan SSEEvent]sseScope)
+	}
+	s.sse.subscribers[ch] = scope
 	if scope.diagnostics && fw != nil {
 		event := SSEEvent{
 			Event:       moduleDevDiagnosticsEvent,
@@ -235,10 +255,13 @@ func (s *Server) subscribeSSE(scope sseScope, fw *FlakeWatcher) chan SSEEvent {
 // Uses non-blocking sends — if a subscriber's channel is full (buffer=10),
 // the event is dropped for that subscriber rather than blocking all others.
 func (s *Server) broadcastSSE(event SSEEvent) {
-	s.sseSubscribersMu.RLock()
-	defer s.sseSubscribersMu.RUnlock()
+	if s.sse == nil {
+		return
+	}
+	s.sse.mu.RLock()
+	defer s.sse.mu.RUnlock()
 
-	for ch, scope := range s.sseSubscribers {
+	for ch, scope := range s.sse.subscribers {
 		if !scope.accepts(event) {
 			continue
 		}

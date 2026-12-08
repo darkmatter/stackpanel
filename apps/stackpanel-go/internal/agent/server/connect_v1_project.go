@@ -157,7 +157,7 @@ func (s *Server) resolveProjectRoot(projectID string) (string, error) {
 		return p.Path, nil
 	}
 
-	if root := s.config.ProjectRoot; root != "" {
+	if root := s.currentProjectRoot(); root != "" {
 		return root, nil
 	}
 	if def := registry.GetDefaultProject(); def != nil {

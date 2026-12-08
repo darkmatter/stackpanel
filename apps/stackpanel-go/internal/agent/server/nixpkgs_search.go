@@ -180,9 +180,17 @@ func (s *Server) handleInstalledPackages(w http.ResponseWriter, r *http.Request)
 
 	// Fallback to legacy GetInstalledPackages if FlakeWatcher didn't work
 	if packages == nil {
+		var configJSONPath string
+		if s.exec != nil {
+			configJSONPath = s.exec.GetEnv("STACKPANEL_CONFIG_JSON")
+		}
+		var projectRoot string
+		if s.config != nil {
+			projectRoot = s.config.ProjectRoot
+		}
 		opts := nixeval.GetInstalledPackagesOptions{
-			ProjectRoot:    s.config.ProjectRoot,
-			ConfigJSONPath: s.exec.GetEnv("STACKPANEL_CONFIG_JSON"),
+			ProjectRoot:    projectRoot,
+			ConfigJSONPath: configJSONPath,
 		}
 		var err error
 		packages, err = nixeval.GetInstalledPackages(ctx, opts)
@@ -225,9 +233,17 @@ func (s *Server) getInstalledPackageSet() map[string]bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
+	var configJSONPath string
+	if s.exec != nil {
+		configJSONPath = s.exec.GetEnv("STACKPANEL_CONFIG_JSON")
+	}
+	var projectRoot string
+	if s.config != nil {
+		projectRoot = s.config.ProjectRoot
+	}
 	opts := nixeval.GetInstalledPackagesOptions{
-		ProjectRoot:    s.config.ProjectRoot,
-		ConfigJSONPath: s.exec.GetEnv("STACKPANEL_CONFIG_JSON"),
+		ProjectRoot:    projectRoot,
+		ConfigJSONPath: configJSONPath,
 	}
 	nameSet, err := nixeval.GetInstalledPackageNames(ctx, opts)
 	if err != nil {

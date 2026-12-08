@@ -169,12 +169,9 @@ func (s *Server) handleProjectOpen(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Update the server's config to use this project
-	s.config.ProjectRoot = proj.Path
-
-	// Re-initialize the executor with the new project root
+	// Update the server's current project and re-initialize the executor
 	var devshellStatus map[string]any
-	if err := s.reinitializeExecutor(); err != nil {
+	if rt, err := s.setCurrentProject(proj.Path); err != nil {
 		log.Error().Err(err).Msg("Failed to reinitialize executor after project change")
 		// Don't fail - the project is opened, executor will work on next request
 		devshellStatus = map[string]any{
@@ -182,15 +179,15 @@ func (s *Server) handleProjectOpen(w http.ResponseWriter, r *http.Request) {
 			"has_devshell_env": false,
 			"error":            err.Error(),
 		}
-	} else if s.exec != nil {
+	} else if rt != nil && rt.exec != nil {
 		devshellStatus = map[string]any{
-			"in_devshell":      s.exec.InDevshell(),
-			"has_devshell_env": s.exec.HasDevshellEnv(),
+			"in_devshell":      rt.exec.InDevshell(),
+			"has_devshell_env": rt.exec.HasDevshellEnv(),
 		}
 		log.Info().
 			Str("path", proj.Path).
-			Bool("in_devshell", s.exec.InDevshell()).
-			Bool("has_devshell_env", s.exec.HasDevshellEnv()).
+			Bool("in_devshell", rt.exec.InDevshell()).
+			Bool("has_devshell_env", rt.exec.HasDevshellEnv()).
 			Msg("Project opened with devshell support")
 	}
 
@@ -223,7 +220,7 @@ func (s *Server) handleProjectClose(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.config.ProjectRoot = ""
+	_, _ = s.setCurrentProject("")
 
 	s.writeAPI(w, http.StatusOK, map[string]any{
 		"success": true,

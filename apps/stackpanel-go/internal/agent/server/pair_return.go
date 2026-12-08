@@ -114,7 +114,7 @@ func (s *Server) handlePairRedeem(w http.ResponseWriter, r *http.Request) {
 		state:    body.State,
 		verifier: body.Verifier,
 	}
-	if !s.pairReturns.consume(body.Code, grant, time.Now()) {
+	if s.pairReturns == nil || !s.pairReturns.consume(body.Code, grant, time.Now()) {
 		http.Error(w, "invalid or expired pairing exchange", http.StatusForbidden)
 		return
 	}

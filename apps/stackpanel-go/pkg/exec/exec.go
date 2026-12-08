@@ -421,16 +421,24 @@ func (e *Executor) BuildEnv(extra []string) []string {
 	return env
 }
 
-// GetEnv retrieves an environment variable, checking the cached devshell
-// env first and falling back to os.Getenv. This means devshell values take
-// precedence over the process environment, matching RunWithOptions behavior.
-func (e *Executor) GetEnv(key string) string {
-	// Check devshell env first
+// GetDevshellEnv retrieves an environment variable from the project's cached
+// devshell environment without falling back to the host process environment.
+func (e *Executor) GetDevshellEnv(key string) string {
 	prefix := key + "="
 	for _, env := range e.devshellEnv {
 		if strings.HasPrefix(env, prefix) {
 			return env[len(prefix):]
 		}
+	}
+	return ""
+}
+
+// GetEnv retrieves an environment variable, checking the cached devshell
+// env first and falling back to os.Getenv. This means devshell values take
+// precedence over the process environment, matching RunWithOptions behavior.
+func (e *Executor) GetEnv(key string) string {
+	if val := e.GetDevshellEnv(key); val != "" {
+		return val
 	}
 	// Fall back to process environment
 	return os.Getenv(key)

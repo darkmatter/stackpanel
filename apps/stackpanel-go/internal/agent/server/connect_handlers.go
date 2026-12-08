@@ -30,11 +30,17 @@ func (s *AgentServiceServer) GetInstalledPackages(
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
+	rt, err := s.server.requestRuntime(req.Header())
+	if err != nil {
+		return nil, err
+	}
+	scoped := s.server.forRuntime(rt)
+
 	var packages []*gopb.InstalledPackage
 
 	// Try FlakeWatcher first (preferred - has file watching and smart caching)
-	if s.server.flakeWatcher != nil {
-		flakePackages, err := s.server.flakeWatcher.GetPackages(ctx)
+	if scoped.flakeWatcher != nil {
+		flakePackages, err := scoped.flakeWatcher.GetPackages(ctx)
 		if err == nil {
 			for _, pkg := range flakePackages {
 				packages = append(packages, &gopb.InstalledPackage{
@@ -68,6 +74,12 @@ func (s *AgentServiceServer) GetProcesses(
 	ctx context.Context,
 	req *connect.Request[gopb.GetProcessesRequest],
 ) (*connect.Response[gopb.GetProcessesResponse], error) {
+	rt, err := s.server.requestRuntime(req.Header())
+	if err != nil {
+		return nil, err
+	}
+	scoped := s.server.forRuntime(rt)
+
 	resp := &gopb.GetProcessesResponse{
 		Available: false,
 		Running:   false,
@@ -76,7 +88,7 @@ func (s *AgentServiceServer) GetProcesses(
 
 	// Use HTTP API instead of CLI for better performance
 	client := getProcessComposeClient()
-	apiURL := getProcessComposeBaseURL() + "/processes"
+	apiURL := scoped.getProcessComposeBaseURL(ctx) + "/processes"
 
 	httpResp, err := client.Get(apiURL)
 	if err != nil {

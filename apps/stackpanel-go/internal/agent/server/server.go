@@ -9,14 +9,15 @@
 package server
 
 import (
+	"errors"
 	"fmt"
 	"html/template"
 	"net/http"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
+	"connectrpc.com/connect"
 	"github.com/darkmatter/stackpanel/packages/proto/gen/gopb/gopbconnect"
 	"github.com/darkmatter/stackpanel/stackpanel-go/internal/agent/config"
 	"github.com/darkmatter/stackpanel/stackpanel-go/internal/agent/project"
@@ -26,8 +27,12 @@ import (
 )
 
 // Server is the main agent server that runs on localhost (default :9876).
-// It manages a single active project at a time but supports switching between
-// multiple registered projects. Most endpoints require JWT auth and an open project.
+// It serves multiple registered projects concurrently by scoping each request
+// to its resolved projectRuntime while keeping an optional default/current
+// project for legacy header-less callers.
+//
+// All shared synchronization state is held behind pointers so request-scoped
+// shallow copies created by forRuntime never copy locks.
 type Server struct {
 	config     *config.Config
 	httpServer *http.Server
@@ -41,17 +46,16 @@ type Server struct {
 
 	jwtManager   *JWTManager
 	pairTemplate *template.Template // HTML page served at /pair for the browser popup auth flow
-	pairReturns  pairReturnStore
+	pairReturns  *pairReturnStore
 
-	// sseSubscribers tracks all active SSE connections. Each subscriber gets a
+	// sse tracks all active SSE connections. Each subscriber gets a
 	// buffered channel; slow consumers are dropped (non-blocking send).
-	sseSubscribers   map[chan SSEEvent]sseScope
-	sseSubscribersMu sync.RWMutex
+	sse *sseHub
 
 	// runtimes owns every project's executor, store, shell manager and file
-	// watchers. exec, store, flakeWatcher and shellManager are aliases for the
-	// current project's runtime, kept for handlers that don't yet resolve
-	// their project per request (ADR 0005).
+	// watchers. exec, store, flakeWatcher and shellManager are either the
+	// current project's aliases on the root Server or bound to a specific
+	// project on a request-scoped copy created by forRuntime (ADR 0005).
 	runtimes *runtimeRegistry
 
 	// flakeWatcher runs `nix eval` on .nix file changes to keep the cached
@@ -62,10 +66,13 @@ type Server struct {
 	// since last build) and handles rebuild orchestration.
 	shellManager *ShellManager
 
-	projectSwitchMu sync.Mutex
+	// currentMu guards mutations to the root Server's current-project fields
+	// (config.ProjectRoot, exec, store, flakeWatcher, shellManager). Nil on
+	// immutable request-scoped copies.
+	currentMu *sync.RWMutex
 
 	done     chan struct{} // closed by Stop
-	stopOnce sync.Once
+	stopOnce *sync.Once
 }
 
 // New creates a new server instance, wiring up project detection, JWT auth,
@@ -140,13 +147,16 @@ func New(cfg *config.Config) (*Server, error) {
 	}
 
 	s := &Server{
-		config:         cfg,
-		httpServer:     nil,
-		projectMgr:     projectMgr,
-		jwtManager:     jwtMgr,
-		pairTemplate:   pairTmpl,
-		sseSubscribers: make(map[chan SSEEvent]sseScope),
-		done:           make(chan struct{}),
+		config:       cfg,
+		httpServer:   nil,
+		projectMgr:   projectMgr,
+		jwtManager:   jwtMgr,
+		pairTemplate: pairTmpl,
+		pairReturns:  &pairReturnStore{},
+		sse:          newSSEHub(),
+		currentMu:    &sync.RWMutex{},
+		done:         make(chan struct{}),
+		stopOnce:     &sync.Once{},
 	}
 	s.runtimes = newRuntimeRegistry(s)
 
@@ -193,232 +203,235 @@ func New(cfg *config.Config) (*Server, error) {
 	)
 
 	// HTTP API (used by apps/web fallback client and by other tools)
-	// These require a project to be open
-	mux.HandleFunc("/api/exec", s.withCORS(s.requireAuth(s.requireProject(s.handleExec))))
+	// Each handler runs against a per-request project-scoped Server view.
+	mux.HandleFunc("/api/exec", s.withCORS(s.requireAuth(s.requireProject((*Server).handleExec))))
 	mux.HandleFunc(
 		"/api/nix/eval",
-		s.withCORS(s.requireAuth(s.requireProject(s.handleNixEval))),
+		s.withCORS(s.requireAuth(s.requireProject((*Server).handleNixEval))),
 	)
 	mux.HandleFunc(
 		"/api/nix/generate",
-		s.withCORS(s.requireAuth(s.requireProject(s.handleNixGenerate))),
+		s.withCORS(s.requireAuth(s.requireProject((*Server).handleNixGenerate))),
 	)
 	mux.HandleFunc(
 		"/api/nix/config",
-		s.withCORS(s.requireAuth(s.requireProject(s.handleNixConfig))),
+		s.withCORS(s.requireAuth(s.requireProject((*Server).handleNixConfig))),
 	)
 	mux.HandleFunc(
 		"/api/nix/files",
-		s.withCORS(s.requireAuth(s.requireProject(s.handleNixFiles))),
+		s.withCORS(s.requireAuth(s.requireProject((*Server).handleNixFiles))),
 	)
 	mux.HandleFunc(
 		"/api/nix/data",
-		s.withCORS(s.requireAuth(s.requireProject(s.handleNixData))),
+		s.withCORS(s.requireAuth(s.requireProject((*Server).handleNixData))),
 	)
 	mux.HandleFunc(
 		"/api/nix/data/list",
-		s.withCORS(s.requireAuth(s.requireProject(s.handleNixDataList))),
+		s.withCORS(s.requireAuth(s.requireProject((*Server).handleNixDataList))),
 	)
 	mux.HandleFunc(
 		"/api/apps/links",
-		s.withCORS(s.requireAuth(s.requireProject(s.handleAppVariableLinks))),
+		s.withCORS(s.requireAuth(s.requireProject((*Server).handleAppVariableLinks))),
 	)
 	mux.HandleFunc(
 		"/api/files",
-		s.withCORS(s.requireAuth(s.requireProject(s.handleFiles))),
+		s.withCORS(s.requireAuth(s.requireProject((*Server).handleFiles))),
 	)
 	mux.HandleFunc(
 		"/api/files/list",
-		s.withCORS(s.requireAuth(s.requireProject(s.handleFilesList))),
+		s.withCORS(s.requireAuth(s.requireProject((*Server).handleFilesList))),
 	)
 	mux.HandleFunc(
 		"/api/scripts/source",
-		s.withCORS(s.requireAuth(s.requireProject(s.handleScriptSource))),
+		s.withCORS(s.requireAuth(s.requireProject((*Server).handleScriptSource))),
 	)
 	mux.HandleFunc(
 		"/api/secrets/set",
-		s.withCORS(s.requireAuth(s.requireProject(s.handleSecretsSet))),
+		s.withCORS(s.requireAuth(s.requireProject((*Server).handleSecretsSet))),
 	)
 
 	// Secret management endpoints (dispatch to agenix or chamber based on backend)
 	mux.HandleFunc(
 		"/api/secrets/write",
-		s.withCORS(s.requireAuth(s.requireProject(s.handleSecretsWriteDispatch))),
+		s.withCORS(s.requireAuth(s.requireProject((*Server).handleSecretsWriteDispatch))),
 	)
 	mux.HandleFunc(
 		"/api/secrets/read",
-		s.withCORS(s.requireAuth(s.requireProject(s.handleSecretsReadDispatch))),
+		s.withCORS(s.requireAuth(s.requireProject((*Server).handleSecretsReadDispatch))),
 	)
 	mux.HandleFunc(
 		"/api/secrets/delete",
-		s.withCORS(s.requireAuth(s.requireProject(s.handleSecretsDeleteDispatch))),
+		s.withCORS(s.requireAuth(s.requireProject((*Server).handleSecretsDeleteDispatch))),
 	)
 	mux.HandleFunc(
 		"/api/secrets/list",
-		s.withCORS(s.requireAuth(s.requireProject(s.handleSecretsListDispatch))),
+		s.withCORS(s.requireAuth(s.requireProject((*Server).handleSecretsListDispatch))),
 	)
 	mux.HandleFunc(
 		"/api/secrets/identity",
-		s.withCORS(s.requireAuth(s.requireProject(s.handleAgeIdentity))),
+		s.withCORS(s.requireAuth(s.requireProject((*Server).handleAgeIdentity))),
 	)
 	mux.HandleFunc(
 		"/api/secrets/sops-age-keys/status",
-		s.withCORS(s.requireAuth(s.requireProject(s.handleSopsAgeKeysStatus))),
+		s.withCORS(s.requireAuth(s.requireProject((*Server).handleSopsAgeKeysStatus))),
 	)
 	mux.HandleFunc(
 		"/api/secrets/sops-age-keys/validate-source",
-		s.withCORS(s.requireAuth(s.requireProject(s.handleValidateSopsAgeKeySource))),
+		s.withCORS(s.requireAuth(s.requireProject((*Server).handleValidateSopsAgeKeySource))),
 	)
 	mux.HandleFunc(
 		"/api/secrets/kms",
-		s.withCORS(s.requireAuth(s.requireProject(s.handleKMSConfig))),
+		s.withCORS(s.requireAuth(s.requireProject((*Server).handleKMSConfig))),
 	)
 	mux.HandleFunc(
 		"/api/secrets/backend",
-		s.withCORS(s.requireAuth(s.requireProject(s.handleSecretsBackend))),
+		s.withCORS(s.requireAuth(s.requireProject((*Server).handleSecretsBackend))),
 	)
 
 	// SOPS secret management endpoints (per-environment YAML files)
 	mux.HandleFunc(
 		"/api/sops/read",
-		s.withCORS(s.requireAuth(s.requireProject(s.handleSecretsRead))),
+		s.withCORS(s.requireAuth(s.requireProject((*Server).handleSecretsRead))),
 	)
 	mux.HandleFunc(
 		"/api/sops/write",
-		s.withCORS(s.requireAuth(s.requireProject(s.handleSecretsWrite))),
+		s.withCORS(s.requireAuth(s.requireProject((*Server).handleSecretsWrite))),
 	)
 	mux.HandleFunc(
 		"/api/sops/delete",
-		s.withCORS(s.requireAuth(s.requireProject(s.handleSecretsDelete))),
+		s.withCORS(s.requireAuth(s.requireProject((*Server).handleSecretsDelete))),
 	)
 	mux.HandleFunc(
 		"/api/sops/list",
-		s.withCORS(s.requireAuth(s.requireProject(s.handleSecretsList))),
+		s.withCORS(s.requireAuth(s.requireProject((*Server).handleSecretsList))),
 	)
 
 	// Group-based secrets management (SOPS files per access control group)
 	mux.HandleFunc(
 		"/api/secrets/group/write",
-		s.withCORS(s.requireAuth(s.requireProject(s.handleGroupSecretWrite))),
+		s.withCORS(s.requireAuth(s.requireProject((*Server).handleGroupSecretWrite))),
 	)
 	mux.HandleFunc(
 		"/api/secrets/group/read",
-		s.withCORS(s.requireAuth(s.requireProject(s.handleGroupSecretRead))),
+		s.withCORS(s.requireAuth(s.requireProject((*Server).handleGroupSecretRead))),
 	)
 	mux.HandleFunc(
 		"/api/secrets/group/delete",
-		s.withCORS(s.requireAuth(s.requireProject(s.handleGroupSecretDelete))),
+		s.withCORS(s.requireAuth(s.requireProject((*Server).handleGroupSecretDelete))),
 	)
 	mux.HandleFunc(
 		"/api/secrets/group/list",
-		s.withCORS(s.requireAuth(s.requireProject(s.handleGroupSecretsList))),
+		s.withCORS(s.requireAuth(s.requireProject((*Server).handleGroupSecretsList))),
 	)
 
 	// Recipients management (AGE public keys for team access)
 	mux.HandleFunc(
 		"/api/secrets/recipients",
-		s.withCORS(s.requireAuth(s.requireProject(s.handleRecipientsRoute))),
+		s.withCORS(s.requireAuth(s.requireProject((*Server).handleRecipientsRoute))),
 	)
 
 	// Rekey workflow status and secrets verification
 	mux.HandleFunc(
 		"/api/secrets/rekey-workflow",
-		s.withCORS(s.requireAuth(s.requireProject(s.handleRekeyWorkflowStatus))),
+		s.withCORS(s.requireAuth(s.requireProject((*Server).handleRekeyWorkflowStatus))),
 	)
 	mux.HandleFunc(
 		"/api/secrets/verify",
-		s.withCORS(s.requireAuth(s.requireProject(s.handleSecretsVerify))),
+		s.withCORS(s.requireAuth(s.requireProject((*Server).handleSecretsVerify))),
 	)
 
 	// Security status endpoints (AWS session and certificate status)
 	mux.HandleFunc(
 		"/api/security/status",
-		s.withCORS(s.requireAuth(s.handleSecurityStatus)),
+		s.withCORS(s.requireAuth(s.withOptionalProject((*Server).handleSecurityStatus))),
 	)
-	mux.HandleFunc("/api/security/aws", s.withCORS(s.requireAuth(s.handleAWSStatus)))
+	mux.HandleFunc(
+		"/api/security/aws",
+		s.withCORS(s.requireAuth(s.withOptionalProject((*Server).handleAWSStatus))),
+	)
 	mux.HandleFunc(
 		"/api/security/certificate",
-		s.withCORS(s.requireAuth(s.handleCertificateStatus)),
+		s.withCORS(s.requireAuth(s.withOptionalProject((*Server).handleCertificateStatus))),
 	)
 
 	// Nixpkgs package search and installed packages
 	mux.HandleFunc(
 		"/api/nixpkgs/search",
-		s.withCORS(s.requireAuth(s.handleNixpkgsSearch)),
+		s.withCORS(s.requireAuth(s.withOptionalProject((*Server).handleNixpkgsSearch))),
 	)
 	mux.HandleFunc(
 		"/api/nixpkgs/installed",
-		s.withCORS(s.requireAuth(s.handleInstalledPackages)),
+		s.withCORS(s.requireAuth(s.withOptionalProject((*Server).handleInstalledPackages))),
 	)
 
 	// SST infrastructure management endpoints
 	mux.HandleFunc(
 		"/api/sst/config",
-		s.withCORS(s.requireAuth(s.requireProject(s.handleSSTConfig))),
+		s.withCORS(s.requireAuth(s.requireProject((*Server).handleSSTConfig))),
 	)
 	mux.HandleFunc(
 		"/api/sst/status",
-		s.withCORS(s.requireAuth(s.requireProject(s.handleSSTStatus))),
+		s.withCORS(s.requireAuth(s.requireProject((*Server).handleSSTStatus))),
 	)
 	mux.HandleFunc(
 		"/api/sst/deploy",
-		s.withCORS(s.requireAuth(s.requireProject(s.handleSSTDeploy))),
+		s.withCORS(s.requireAuth(s.requireProject((*Server).handleSSTDeploy))),
 	)
 	mux.HandleFunc(
 		"/api/sst/outputs",
-		s.withCORS(s.requireAuth(s.requireProject(s.handleSSTOutputs))),
+		s.withCORS(s.requireAuth(s.requireProject((*Server).handleSSTOutputs))),
 	)
 	mux.HandleFunc(
 		"/api/sst/resources",
-		s.withCORS(s.requireAuth(s.requireProject(s.handleSSTResources))),
+		s.withCORS(s.requireAuth(s.requireProject((*Server).handleSSTResources))),
 	)
 	mux.HandleFunc(
 		"/api/sst/remove",
-		s.withCORS(s.requireAuth(s.requireProject(s.handleSSTRemove))),
+		s.withCORS(s.requireAuth(s.requireProject((*Server).handleSSTRemove))),
 	)
 
 	// Process-compose process management endpoints
 	mux.HandleFunc(
 		"/api/process-compose/processes",
-		s.withCORS(s.requireAuth(s.requireProject(s.handleProcessComposeProcesses))),
+		s.withCORS(s.requireAuth(s.requireProject((*Server).handleProcessComposeProcesses))),
 	)
 	mux.HandleFunc(
 		"/api/process-compose/project/state",
-		s.withCORS(s.requireAuth(s.requireProject(s.handleProcessComposeProjectState))),
+		s.withCORS(s.requireAuth(s.requireProject((*Server).handleProcessComposeProjectState))),
 	)
 	mux.HandleFunc(
 		"/api/process-compose/process/info/",
-		s.withCORS(s.requireAuth(s.requireProject(s.handleProcessComposeProcessInfo))),
+		s.withCORS(s.requireAuth(s.requireProject((*Server).handleProcessComposeProcessInfo))),
 	)
 	mux.HandleFunc(
 		"/api/process-compose/process/ports/",
-		s.withCORS(s.requireAuth(s.requireProject(s.handleProcessComposeProcessPorts))),
+		s.withCORS(s.requireAuth(s.requireProject((*Server).handleProcessComposeProcessPorts))),
 	)
 	mux.HandleFunc(
 		"/api/process-compose/process/logs/",
-		s.withCORS(s.requireAuth(s.requireProject(s.handleProcessComposeProcessLogs))),
+		s.withCORS(s.requireAuth(s.requireProject((*Server).handleProcessComposeProcessLogs))),
 	)
 	mux.HandleFunc(
 		"/api/process-compose/process/start/",
-		s.withCORS(s.requireAuth(s.requireProject(s.handleProcessComposeStart))),
+		s.withCORS(s.requireAuth(s.requireProject((*Server).handleProcessComposeStart))),
 	)
 	mux.HandleFunc(
 		"/api/process-compose/process/stop/",
-		s.withCORS(s.requireAuth(s.requireProject(s.handleProcessComposeStop))),
+		s.withCORS(s.requireAuth(s.requireProject((*Server).handleProcessComposeStop))),
 	)
 	mux.HandleFunc(
 		"/api/process-compose/process/restart/",
-		s.withCORS(s.requireAuth(s.requireProject(s.handleProcessComposeRestart))),
+		s.withCORS(s.requireAuth(s.requireProject((*Server).handleProcessComposeRestart))),
 	)
 	mux.HandleFunc(
 		"/api/process-compose/logs/ws",
-		s.withCORS(s.handleProcessComposeLogsWS),
+		s.withCORS(s.withOptionalProject((*Server).handleProcessComposeLogsWS)),
 	) // WebSocket, no auth required for upgrade
 
 	// Healthchecks endpoint for module health status
 	mux.HandleFunc(
 		"/api/healthchecks",
-		s.withCORS(s.requireAuth(s.requireProject(s.handleHealthchecks))),
+		s.withCORS(s.requireAuth(s.requireProject((*Server).handleHealthchecks))),
 	)
 
 	// Connect-RPC: proto-generated typed API that runs alongside the REST endpoints.
@@ -472,8 +485,12 @@ func (s *Server) Start() error {
 
 // Stop gracefully shuts down the server.
 func (s *Server) Stop() {
-	s.stopOnce.Do(func() { close(s.done) })
-	s.runtimes.stopAll()
+	if s.stopOnce != nil {
+		s.stopOnce.Do(func() { close(s.done) })
+	}
+	if s.runtimes != nil {
+		s.runtimes.stopAll()
+	}
 	if s.httpServer != nil {
 		_ = s.httpServer.Close()
 	}
@@ -487,57 +504,244 @@ func (s *Server) evictIdleRuntimes() {
 	for {
 		select {
 		case <-ticker.C:
-			s.runtimes.evictIdle(runtimeIdleTimeout, s.config.ProjectRoot)
+			s.runtimes.evictIdle(runtimeIdleTimeout, s.currentProjectRoot())
 		case <-s.done:
 			return
 		}
 	}
 }
 
-// requireProject is middleware that ensures a project is resolved and open
-// before handling legacy REST requests. It honors the X-Stackpanel-Project
-// header and ?project= query parameter so the global multi-project daemon
-// automatically activates the requested repository on demand.
-// Returns 428 Precondition Required only when no project can be resolved.
-func (s *Server) requireProject(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		// Setup verification evaluates the session's repository directly without
-		// needing a single global current project.
-		if r.URL.Path == "/api/nix/config" && r.Method == http.MethodGet &&
-			strings.TrimSpace(r.URL.Query().Get("setup")) != "" {
-			next(w, r)
-			return
-		}
+func (s *Server) currentProjectRoot() string {
+	if s.currentMu != nil {
+		s.currentMu.RLock()
+		defer s.currentMu.RUnlock()
+	}
+	if s.config == nil {
+		return ""
+	}
+	return s.config.ProjectRoot
+}
 
-		projectID := strings.TrimSpace(r.Header.Get(projectHeader))
+func (s *Server) currentProjectSnapshot() (string, *sharedexec.Executor) {
+	if s.currentMu != nil {
+		s.currentMu.RLock()
+		defer s.currentMu.RUnlock()
+	}
+	if s.config == nil {
+		return "", s.exec
+	}
+	return s.config.ProjectRoot, s.exec
+}
+
+// forRuntime returns an immutable request-scoped view of Server bound to rt so
+// legacy REST/Connect handlers can run concurrently against different projects
+// without mutating or racing on the shared root Server.
+func (s *Server) forRuntime(rt *projectRuntime) *Server {
+	if rt == nil {
+		return s
+	}
+	var cfg config.Config
+	if s.currentMu != nil {
+		s.currentMu.RLock()
+	}
+	if s.config != nil {
+		cfg = *s.config
+	}
+	if s.currentMu != nil {
+		s.currentMu.RUnlock()
+	}
+	cfg.ProjectRoot = rt.root
+
+	var fw *FlakeWatcher
+	if s.runtimes != nil {
+		s.runtimes.mu.Lock()
+		fw = rt.flake
+		s.runtimes.mu.Unlock()
+	} else {
+		fw = rt.flake
+	}
+
+	scoped := *s
+	scoped.config = &cfg
+	scoped.exec = rt.exec
+	scoped.store = rt.store
+	scoped.flakeWatcher = fw
+	scoped.shellManager = rt.shell
+	scoped.currentMu = nil
+	return &scoped
+}
+
+// forRoot returns a request-scoped copy of Server with config.ProjectRoot set
+// to root. Used when s.runtimes is nil (e.g., lightweight unit tests).
+func (s *Server) forRoot(root string) *Server {
+	var cfg config.Config
+	if s.currentMu != nil {
+		s.currentMu.RLock()
+	}
+	if s.config != nil {
+		cfg = *s.config
+	}
+	if s.currentMu != nil {
+		s.currentMu.RUnlock()
+	}
+	cfg.ProjectRoot = root
+
+	scoped := *s
+	scoped.config = &cfg
+	scoped.currentMu = nil
+	return &scoped
+}
+
+func requestProjectID(r *http.Request) string {
+	projectID := strings.TrimSpace(r.Header.Get(projectHeader))
+	if projectID == "" {
+		projectID = strings.TrimSpace(r.URL.Query().Get("project"))
+	}
+	return projectID
+}
+
+// scopedForRequest resolves projectID (from X-Stackpanel-Project or ?project=)
+// and returns a request-scoped Server bound to that project's runtime without
+// mutating the shared Server.
+func (s *Server) scopedForRequest(projectID string) (*Server, error) {
+	var root string
+	if s.projectMgr != nil {
+		var err error
+		root, err = s.resolveProjectRoot(projectID)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		if projectID != "" {
+			return nil, connect.NewError(
+				connect.CodeNotFound,
+				fmt.Errorf("unknown project %q", projectID),
+			)
+		}
+		root = s.currentProjectRoot()
+		if root == "" {
+			return nil, connect.NewError(
+				connect.CodeFailedPrecondition,
+				errors.New("no project selected: send "+projectHeader+" or open a project"),
+			)
+		}
+	}
+
+	if s.runtimes == nil {
+		return s.forRoot(root), nil
+	}
+	rt, err := s.runtimes.get(root)
+	if err != nil {
+		return nil, connect.NewError(
+			connect.CodeInternal,
+			fmt.Errorf("start project runtime: %w", err),
+		)
+	}
+	return s.forRuntime(rt), nil
+}
+
+func (s *Server) writeProjectResolveError(w http.ResponseWriter, projectID string, err error) {
+	switch connect.CodeOf(err) {
+	case connect.CodeNotFound:
+		s.writeAPI(w, http.StatusNotFound, map[string]any{
+			"error":   "project_not_found",
+			"message": err.Error(),
+		})
+	case connect.CodeFailedPrecondition:
 		if projectID == "" {
-			projectID = strings.TrimSpace(r.URL.Query().Get("project"))
-		}
-
-		if s.projectMgr != nil && (projectID != "" || s.config.ProjectRoot == "") {
-			if root, err := s.resolveProjectRoot(projectID); err == nil && root != "" {
-				s.projectSwitchMu.Lock()
-				if filepath.Clean(s.config.ProjectRoot) != filepath.Clean(root) {
-					s.config.ProjectRoot = root
-					if s.runtimes != nil {
-						if err := s.reinitializeExecutor(); err != nil {
-							log.Warn().Err(err).Str("project_root", root).Msg("Failed to activate project runtime for REST request")
-						}
-					}
-				}
-				s.projectSwitchMu.Unlock()
-			}
-		}
-
-		if s.config.ProjectRoot == "" {
 			s.writeAPI(w, http.StatusPreconditionRequired, map[string]any{
 				"error":   "no_project",
 				"message": "No project is currently open. Use /api/project/open to select a project.",
 			})
 			return
 		}
-		next(w, r)
+		s.writeAPI(w, http.StatusPreconditionRequired, map[string]any{
+			"error":   "project_not_usable",
+			"message": err.Error(),
+		})
+	default:
+		s.writeAPIError(w, http.StatusInternalServerError, err.Error())
 	}
+}
+
+// requireProject resolves the request's project (via X-Stackpanel-Project
+// header, ?project= query param, current project, or default project) and
+// invokes next with an isolated per-request *Server bound to that project's
+// runtime. Returns 404 for unknown project IDs or 428 when no usable project
+// can be resolved.
+func (s *Server) requireProject(
+	next func(*Server, http.ResponseWriter, *http.Request),
+) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		// Setup verification evaluates the session's repository directly without
+		// needing a single global current project.
+		if r.URL.Path == "/api/nix/config" && r.Method == http.MethodGet &&
+			strings.TrimSpace(r.URL.Query().Get("setup")) != "" {
+			next(s, w, r)
+			return
+		}
+
+		projectID := requestProjectID(r)
+		scoped, err := s.scopedForRequest(projectID)
+		if err != nil {
+			s.writeProjectResolveError(w, projectID, err)
+			return
+		}
+		next(scoped, w, r)
+	}
+}
+
+// withOptionalProject scopes the handler to the requested/current/default
+// project when one is available, and falls back to the unscoped server when no
+// project is selected. If the caller explicitly requested a project ID that
+// cannot be resolved, the request fails rather than falling back silently.
+func (s *Server) withOptionalProject(
+	next func(*Server, http.ResponseWriter, *http.Request),
+) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		projectID := requestProjectID(r)
+		scoped, err := s.scopedForRequest(projectID)
+		if err == nil && scoped != nil {
+			next(scoped, w, r)
+			return
+		}
+		if projectID != "" && err != nil {
+			s.writeProjectResolveError(w, projectID, err)
+			return
+		}
+		next(s, w, r)
+	}
+}
+
+// setCurrentProject updates the root Server's current project and refreshes
+// its legacy aliases (exec, store, shellManager, flakeWatcher) from the
+// runtime registry.
+func (s *Server) setCurrentProject(root string) (*projectRuntime, error) {
+	var rt *projectRuntime
+	var fw *FlakeWatcher
+	var err error
+	if root != "" && s.runtimes != nil {
+		rt, err = s.runtimes.get(root)
+		if rt != nil {
+			s.runtimes.mu.Lock()
+			fw = rt.flake
+			s.runtimes.mu.Unlock()
+		}
+	}
+
+	if s.currentMu != nil {
+		s.currentMu.Lock()
+		defer s.currentMu.Unlock()
+	}
+	if s.config != nil {
+		s.config.ProjectRoot = root
+	}
+	if rt != nil {
+		s.exec, s.store, s.shellManager, s.flakeWatcher = rt.exec, rt.store, rt.shell, fw
+	} else if root == "" {
+		s.exec, s.store, s.shellManager, s.flakeWatcher = nil, nil, nil, nil
+	}
+	return rt, err
 }
 
 // reinitializeExecutor points the current-project aliases (exec, store,
@@ -545,15 +749,6 @@ func (s *Server) requireProject(next http.HandlerFunc) http.HandlerFunc {
 // s.config.ProjectRoot, creating it on first use. Switching back to a recently
 // used project reuses its runtime rather than starting duplicate watchers.
 func (s *Server) reinitializeExecutor() error {
-	if s.config.ProjectRoot == "" {
-		s.exec, s.store, s.shellManager, s.flakeWatcher = nil, nil, nil, nil
-		return nil
-	}
-
-	rt, err := s.runtimes.get(s.config.ProjectRoot)
-	if err != nil {
-		return err
-	}
-	s.exec, s.store, s.shellManager, s.flakeWatcher = rt.exec, rt.store, rt.shell, rt.flake
-	return nil
+	_, err := s.setCurrentProject(s.currentProjectRoot())
+	return err
 }

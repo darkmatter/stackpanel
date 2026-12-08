@@ -66,8 +66,9 @@ type secretSetRequest struct {
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
-	hasProject := s.config.ProjectRoot != ""
-	devshellReady := s.exec != nil && (s.exec.InDevshell() || s.exec.HasDevshellEnv())
+	projectRoot, exec := s.currentProjectSnapshot()
+	hasProject := projectRoot != ""
+	devshellReady := exec != nil && (exec.InDevshell() || exec.HasDevshellEnv())
 	resp := map[string]any{
 		"status":         "ok",
 		"setup_version":  1,
@@ -79,19 +80,20 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"test_mode":      s.jwtManager.IsTestMode(),
 	}
 	if hasProject {
-		resp["project_root"] = s.config.ProjectRoot
+		resp["project_root"] = projectRoot
 	}
 	s.writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
-	hasProject := s.config.ProjectRoot != ""
+	projectRoot, exec := s.currentProjectSnapshot()
+	hasProject := projectRoot != ""
 	resp := map[string]any{
 		"status":      "running",
 		"has_project": hasProject,
 	}
 	if hasProject {
-		resp["project_root"] = s.config.ProjectRoot
+		resp["project_root"] = projectRoot
 		if proj, err := s.projectMgr.CurrentProject(); err == nil {
 			resp["project"] = map[string]any{
 				"path":        proj.Path,
@@ -102,10 +104,10 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Add devshell status information
-	if s.exec != nil {
+	if exec != nil {
 		resp["devshell"] = map[string]any{
-			"in_devshell":      s.exec.InDevshell(),
-			"has_devshell_env": s.exec.HasDevshellEnv(),
+			"in_devshell":      exec.InDevshell(),
+			"has_devshell_env": exec.HasDevshellEnv(),
 		}
 	} else {
 		resp["devshell"] = map[string]any{

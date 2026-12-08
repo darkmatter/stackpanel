@@ -89,13 +89,13 @@ func (s *Server) handlePair(w http.ResponseWriter, r *http.Request) {
 	}
 
 	data := pairTemplateData{
-		ProjectRoot:  s.config.ProjectRoot,
+		ProjectRoot:  s.currentProjectRoot(),
 		TargetOrigin: origin,
 		ReturnURL:    returnURL,
 		State:        state,
 		Token:        token,
 	}
-	if data.ReturnURL != "" {
+	if data.ReturnURL != "" && s.pairReturns != nil {
 		data.ReturnCode = s.pairReturns.issue(pairReturnGrant{
 			origin: origin, endpoint: pairEndpoint(r), state: state, verifier: verifier,
 		}, time.Now())
@@ -103,6 +103,8 @@ func (s *Server) handlePair(w http.ResponseWriter, r *http.Request) {
 		if data.ReturnCode == "" {
 			data.ReturnURL = ""
 		}
+	} else if data.ReturnURL != "" {
+		data.ReturnURL = ""
 	}
 
 	var buf bytes.Buffer

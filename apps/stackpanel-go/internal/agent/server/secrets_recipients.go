@@ -165,7 +165,8 @@ func (s *Server) notifyRecipientConfigChange(path string, action string) {
 	}
 
 	s.broadcastSSE(SSEEvent{
-		Event: "config.changed",
+		ProjectRoot: s.config.ProjectRoot,
+		Event:       "config.changed",
 		Data: map[string]any{
 			"entity": "config",
 			"path":   path,

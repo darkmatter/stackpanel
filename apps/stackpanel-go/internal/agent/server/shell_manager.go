@@ -218,7 +218,8 @@ func (sm *ShellManager) Rebuild(
 
 	if sm.server != nil {
 		sm.server.broadcastSSE(SSEEvent{
-			Event: "shell.rebuilding",
+			ProjectRoot: sm.projectRoot,
+			Event:       "shell.rebuilding",
 			Data: map[string]any{
 				"method":    method,
 				"timestamp": time.Now().Format(time.RFC3339),
@@ -281,7 +282,8 @@ func (sm *ShellManager) Rebuild(
 
 		if sm.server != nil {
 			sm.server.broadcastSSE(SSEEvent{
-				Event: "shell.rebuilt",
+				ProjectRoot: sm.projectRoot,
+				Event:       "shell.rebuilt",
 				Data: map[string]any{
 					"timestamp": time.Now().Format(time.RFC3339),
 				},

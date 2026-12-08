@@ -50,7 +50,7 @@ func startTestFlakeWatcher(
 	eval watchTestEval,
 ) (*FlakeWatcher, <-chan SSEEvent) {
 	t.Helper()
-	s := &Server{sseSubscribers: make(map[chan SSEEvent]sseScope)}
+	s := &Server{sse: newSSEHub()}
 	stream := s.subscribeSSE(sseScope{root: root, diagnostics: true}, nil)
 	fw, err := NewFlakeWatcher(FlakeWatcherConfig{ProjectRoot: root, Server: s})
 	if err != nil {
@@ -368,7 +368,7 @@ func TestFlakeWatcherRelinkDuringColdEvaluation(t *testing.T) {
 }
 
 func TestFlakeWatcherSSEProjectIsolation(t *testing.T) {
-	s := &Server{sseSubscribers: make(map[chan SSEEvent]sseScope)}
+	s := &Server{sse: newSSEHub()}
 	a := s.subscribeSSE(sseScope{root: "/a", diagnostics: true}, nil)
 	b := s.subscribeSSE(sseScope{root: "/b", diagnostics: true}, nil)
 	legacy := s.subscribeSSE(sseScope{root: "/a"}, nil)

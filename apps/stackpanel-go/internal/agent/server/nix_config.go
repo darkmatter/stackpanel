@@ -25,15 +25,30 @@ import (
 	"github.com/rs/zerolog/log"
 )
 
-// configCache holds the cached config and metadata
-type configCache struct {
-	mu          sync.RWMutex
+// configCacheEntry holds the cached config and metadata for a single project.
+type configCacheEntry struct {
 	config      map[string]any
 	lastUpdated time.Time
-	configPath  string // Path to the cached config file
+	configPath  string
 }
 
-var globalConfigCache = &configCache{}
+// configCache stores fallback configs keyed by cleaned project root so
+// concurrent multi-project requests never leak configs across repositories.
+type configCache struct {
+	mu      sync.RWMutex
+	entries map[string]configCacheEntry
+}
+
+var globalConfigCache = &configCache{
+	entries: make(map[string]configCacheEntry),
+}
+
+func (s *Server) configCacheKey() string {
+	if s.config == nil || s.config.ProjectRoot == "" {
+		return ""
+	}
+	return filepath.Clean(s.config.ProjectRoot)
+}
 
 // handleNixConfig returns the current Stackpanel config.
 // GET: Returns cached config (fast)
@@ -85,22 +100,20 @@ func (s *Server) handleNixConfigGet(w http.ResponseWriter, r *http.Request) {
 
 	// Fallback to legacy cache/evaluation
 	if !forceRefresh {
+		cacheKey := s.configCacheKey()
 		// Try to get from cache first
 		globalConfigCache.mu.RLock()
-		if globalConfigCache.config != nil {
-			config := globalConfigCache.config
-			lastUpdated := globalConfigCache.lastUpdated
-			globalConfigCache.mu.RUnlock()
-
+		entry, ok := globalConfigCache.entries[cacheKey]
+		globalConfigCache.mu.RUnlock()
+		if ok && entry.config != nil {
 			s.writeAPI(w, http.StatusOK, map[string]any{
-				"config":       config,
-				"last_updated": lastUpdated.Format(time.RFC3339),
+				"config":       entry.config,
+				"last_updated": entry.lastUpdated.Format(time.RFC3339),
 				"cached":       true,
 				"source":       "legacy_cache",
 			})
 			return
 		}
-		globalConfigCache.mu.RUnlock()
 	}
 
 	// No cache or force refresh - evaluate config
@@ -145,7 +158,8 @@ func (s *Server) handleNixConfigRefresh(w http.ResponseWriter, r *http.Request) 
 
 			// Notify SSE subscribers that config has changed
 			s.broadcastSSE(SSEEvent{
-				Event: "config.refreshed",
+				ProjectRoot: s.config.ProjectRoot,
+				Event:       "config.refreshed",
 				Data: map[string]any{
 					"timestamp": time.Now().Format(time.RFC3339),
 				},
@@ -174,7 +188,8 @@ func (s *Server) handleNixConfigRefresh(w http.ResponseWriter, r *http.Request) 
 
 	// Notify SSE subscribers that config has changed
 	s.broadcastSSE(SSEEvent{
-		Event: "config.refreshed",
+		ProjectRoot: s.config.ProjectRoot,
+		Event:       "config.refreshed",
 		Data: map[string]any{
 			"timestamp": time.Now().Format(time.RFC3339),
 		},
@@ -197,7 +212,18 @@ func (s *Server) evaluateConfig() (map[string]any, error) {
 		Msg("Failed to evaluate config from flake, trying STACKPANEL_CONFIG_JSON")
 
 	// Strategy 2: Try STACKPANEL_CONFIG_JSON env var (pre-computed JSON)
-	if jsonPath := os.Getenv("STACKPANEL_CONFIG_JSON"); jsonPath != "" {
+	var jsonPath string
+	if s.exec != nil {
+		jsonPath = s.exec.GetDevshellEnv("STACKPANEL_CONFIG_JSON")
+	}
+	if jsonPath == "" {
+		envRoot := strings.TrimSpace(os.Getenv("STACKPANEL_ROOT"))
+		if s.config.ProjectRoot == "" || envRoot == "" ||
+			filepath.Clean(s.config.ProjectRoot) == filepath.Clean(envRoot) {
+			jsonPath = os.Getenv("STACKPANEL_CONFIG_JSON")
+		}
+	}
+	if jsonPath != "" {
 		config, err = s.loadConfigFromJSON(jsonPath)
 		if err == nil {
 			s.cacheConfig(config)
@@ -255,13 +281,16 @@ func (s *Server) loadConfigFromJSON(path string) (map[string]any, error) {
 	return config, nil
 }
 
-// cacheConfig stores the config in the in-memory cache
+// cacheConfig stores the config in the in-memory cache for the current project.
 func (s *Server) cacheConfig(config map[string]any) {
+	cacheKey := s.configCacheKey()
 	globalConfigCache.mu.Lock()
 	defer globalConfigCache.mu.Unlock()
 
-	globalConfigCache.config = config
-	globalConfigCache.lastUpdated = time.Now()
+	entry := globalConfigCache.entries[cacheKey]
+	entry.config = config
+	entry.lastUpdated = time.Now()
+	globalConfigCache.entries[cacheKey] = entry
 }
 
 // saveConfigToCache saves the config to a local JSON file for persistence
@@ -284,8 +313,11 @@ func (s *Server) saveConfigToCache(config map[string]any) {
 		return
 	}
 
+	cacheKey := s.configCacheKey()
 	globalConfigCache.mu.Lock()
-	globalConfigCache.configPath = cachePath
+	entry := globalConfigCache.entries[cacheKey]
+	entry.configPath = cachePath
+	globalConfigCache.entries[cacheKey] = entry
 	globalConfigCache.mu.Unlock()
 
 	log.Debug().Str("path", cachePath).Msg("Saved config to cache file")
@@ -337,6 +369,5 @@ func InvalidateConfigCache() {
 	globalConfigCache.mu.Lock()
 	defer globalConfigCache.mu.Unlock()
 
-	globalConfigCache.config = nil
-	globalConfigCache.lastUpdated = time.Time{}
+	globalConfigCache.entries = make(map[string]configCacheEntry)
 }

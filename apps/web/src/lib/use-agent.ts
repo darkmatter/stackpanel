@@ -172,9 +172,10 @@ function useProjectScope() {
  */
 export function useProject() {
   const client = useAgentRpcClient();
+  const scope = useProjectScope();
 
   return useQuery({
-    queryKey: agentQueryKeys.project(),
+    queryKey: [...agentQueryKeys.project(), ...scope],
     queryFn: async () => {
       if (!client) throw new Error("Not connected to agent");
       const res = await client.getProject({});
@@ -190,9 +191,10 @@ export function useProject() {
 
 export function useSopsAgeKeysStatus() {
   const client = useAgentClient();
+  const scope = useProjectScope();
 
   return useQuery({
-    queryKey: agentQueryKeys.sopsAgeKeysStatus(),
+    queryKey: [...agentQueryKeys.sopsAgeKeysStatus(), ...scope],
     queryFn: async () => {
       if (!client) throw new Error("Not connected to agent");
       return client.getSopsAgeKeysStatus();
@@ -230,9 +232,10 @@ export function useApps() {
  */
 export function useAppVariableLinks() {
   const client = useAgentClient();
+  const scope = useProjectScope();
 
   return useQuery({
-    queryKey: agentQueryKeys.appVariableLinks(),
+    queryKey: [...agentQueryKeys.appVariableLinks(), ...scope],
     queryFn: async (): Promise<AppVariableLinks> => {
       return client.getAppVariableLinks();
     },
@@ -338,9 +341,10 @@ export function useExec() {
  */
 export function useInstalledPackages() {
   const client = useAgentRpcClient();
+  const scope = useProjectScope();
 
   return useQuery({
-    queryKey: agentQueryKeys.installedPackages(),
+    queryKey: [...agentQueryKeys.installedPackages(), ...scope],
     queryFn: async () => {
       if (!client) throw new Error("Not connected to agent");
       return client.getInstalledPackages({});
@@ -358,9 +362,10 @@ export function useInstalledPackages() {
  */
 export function useProcesses() {
   const client = useAgentRpcClient();
+  const scope = useProjectScope();
 
   return useQuery({
-    queryKey: agentQueryKeys.processes(),
+    queryKey: [...agentQueryKeys.processes(), ...scope],
     queryFn: async () => {
       if (!client) throw new Error("Not connected to agent");
       return client.getProcesses({});
@@ -377,9 +382,10 @@ export function useProcesses() {
 export function useProcessComposeProjectState() {
   const client = useAgentClient();
   const { isConnected } = useAgentContext();
+  const scope = useProjectScope();
 
   return useQuery({
-    queryKey: [...agentQueryKeys.processes(), "projectState"],
+    queryKey: [...agentQueryKeys.processes(), "projectState", ...scope],
     queryFn: async () => {
       return client.getProcessComposeProjectState();
     },
@@ -397,10 +403,11 @@ export function useProcessLogs(
 ) {
   const client = useAgentClient();
   const { isConnected } = useAgentContext();
+  const scope = useProjectScope();
   const { offset = 0, limit = 100, enabled = true } = options ?? {};
 
   return useQuery({
-    queryKey: [...agentQueryKeys.processes(), "logs", name, offset, limit],
+    queryKey: [...agentQueryKeys.processes(), "logs", name, offset, limit, ...scope],
     queryFn: async () => {
       return client.getProcessLogs(name, offset, limit);
     },
@@ -415,9 +422,10 @@ export function useProcessLogs(
 export function useProcessPorts(name: string, options?: { enabled?: boolean }) {
   const client = useAgentClient();
   const { isConnected } = useAgentContext();
+  const scope = useProjectScope();
 
   return useQuery({
-    queryKey: [...agentQueryKeys.processes(), "ports", name],
+    queryKey: [...agentQueryKeys.processes(), "ports", name, ...scope],
     queryFn: async () => {
       return client.getProcessPorts(name);
     },
@@ -538,9 +546,10 @@ export interface VariablesBackendResponse {
 export function useVariablesBackend() {
   const client = useAgentClient();
   const { isConnected } = useAgentContext();
+  const scope = useProjectScope();
 
   return useQuery({
-    queryKey: agentQueryKeys.variablesBackend(),
+    queryKey: [...agentQueryKeys.variablesBackend(), ...scope],
     queryFn: async (): Promise<VariablesBackendResponse> => {
       return client.getVariablesBackend();
     },
@@ -567,9 +576,10 @@ export function useIsChamberBackend(): boolean {
 export function useRecipients() {
   const client = useAgentClient();
   const { isConnected } = useAgentContext();
+  const scope = useProjectScope();
 
   return useQuery<RecipientListResponse>({
-    queryKey: agentQueryKeys.recipients(),
+    queryKey: [...agentQueryKeys.recipients(), ...scope],
     queryFn: async () => {
       if (!client) throw new Error("No agent client");
       return client.listRecipients();
@@ -640,9 +650,10 @@ export function useRemoveRecipient() {
 export function useRekeyWorkflowStatus() {
   const client = useAgentClient();
   const { isConnected } = useAgentContext();
+  const scope = useProjectScope();
 
   return useQuery<RekeyWorkflowStatus>({
-    queryKey: agentQueryKeys.rekeyWorkflow(),
+    queryKey: [...agentQueryKeys.rekeyWorkflow(), ...scope],
     queryFn: async () => {
       if (!client) throw new Error("No agent client");
       return client.getRekeyWorkflowStatus();

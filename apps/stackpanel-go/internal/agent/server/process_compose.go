@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -72,26 +73,49 @@ type LogMessage struct {
 	Message     string `json:"message"`
 }
 
-// getProcessComposePort returns the port for the process-compose API.
-// Tries PC_PORT_NUM env var first, then the Nix state file, and falls back to 8080.
-func getProcessComposePort() string {
-	port := os.Getenv("PC_PORT_NUM")
-	if port == "" {
-		if fallback := getProcessComposePortFromState(); fallback != "" {
-			return fallback
+// getProcessComposePort returns the port for the request project's
+// process-compose API. Resolution order:
+//  1. Project devshell's PC_PORT_NUM (from s.exec)
+//  2. Project's Nix state/config evaluation (nixeval.GetConfigWithEval)
+//  3. Process PC_PORT_NUM env var (only when unscoped or matching STACKPANEL_ROOT)
+//  4. Default "8080"
+func (s *Server) getProcessComposePort(ctx context.Context) string {
+	if s.exec != nil {
+		if port := strings.TrimSpace(s.exec.GetDevshellEnv("PC_PORT_NUM")); port != "" {
+			return port
 		}
-		port = "8080"
 	}
-	return port
+	if fallback := s.getProcessComposePortFromState(ctx); fallback != "" {
+		return fallback
+	}
+	var projectRoot string
+	if s.config != nil {
+		projectRoot = s.config.ProjectRoot
+	}
+	envRoot := strings.TrimSpace(os.Getenv("STACKPANEL_ROOT"))
+	if projectRoot == "" || envRoot == "" || filepath.Clean(projectRoot) == filepath.Clean(envRoot) {
+		if port := strings.TrimSpace(os.Getenv("PC_PORT_NUM")); port != "" {
+			return port
+		}
+	}
+	return "8080"
 }
 
-// getProcessComposePortFromState reads the process-compose port from the Nix
-// config evaluation. Used as a fallback when PC_PORT_NUM is not set.
-func getProcessComposePortFromState() string {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+// getProcessComposePortFromState reads the process-compose port from the
+// request project's Nix config evaluation. Used when PC_PORT_NUM is not set in
+// the project's devshell environment.
+func (s *Server) getProcessComposePortFromState(ctx context.Context) string {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	evalCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 
-	config, err := nixeval.GetConfigWithEval(ctx, "")
+	var projectRoot string
+	if s.config != nil {
+		projectRoot = s.config.ProjectRoot
+	}
+	config, err := nixeval.GetConfigWithEval(evalCtx, projectRoot)
 	if err != nil {
 		return ""
 	}
@@ -111,7 +135,7 @@ func (s *Server) handleProcessComposeProcesses(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	port := getProcessComposePort()
+	port := s.getProcessComposePort(r.Context())
 	response := ProcessComposeStatusResponse{
 		Available: false,
 		Running:   false,
@@ -221,8 +245,8 @@ func getProcessComposeClient() *http.Client {
 }
 
 // getProcessComposeBaseURL returns the base URL for the process-compose API.
-func getProcessComposeBaseURL() string {
-	return fmt.Sprintf("http://localhost:%s", getProcessComposePort())
+func (s *Server) getProcessComposeBaseURL(ctx context.Context) string {
+	return fmt.Sprintf("http://localhost:%s", s.getProcessComposePort(ctx))
 }
 
 // handleProcessComposeProjectState returns the project state from process-compose.
@@ -237,7 +261,7 @@ func (s *Server) handleProcessComposeProjectState(
 	}
 
 	client := getProcessComposeClient()
-	apiURL := getProcessComposeBaseURL() + "/project/state?withMemory=true"
+	apiURL := s.getProcessComposeBaseURL(r.Context()) + "/project/state?withMemory=true"
 
 	resp, err := client.Get(apiURL)
 	if err != nil {
@@ -356,7 +380,7 @@ func (s *Server) handleProcessComposeProcessInfo(
 	name := parts[5]
 
 	client := getProcessComposeClient()
-	apiURL := getProcessComposeBaseURL() + "/process/info/" + name
+	apiURL := s.getProcessComposeBaseURL(r.Context()) + "/process/info/" + name
 
 	resp, err := client.Get(apiURL)
 	if err != nil {
@@ -416,7 +440,7 @@ func (s *Server) handleProcessComposeProcessPorts(
 	name := parts[5]
 
 	client := getProcessComposeClient()
-	apiURL := getProcessComposeBaseURL() + "/process/ports/" + name
+	apiURL := s.getProcessComposeBaseURL(r.Context()) + "/process/ports/" + name
 
 	resp, err := client.Get(apiURL)
 	if err != nil {
@@ -495,7 +519,7 @@ func (s *Server) handleProcessComposeProcessLogs(
 	client := getProcessComposeClient()
 	apiURL := fmt.Sprintf(
 		"%s/process/logs/%s/%d/%d",
-		getProcessComposeBaseURL(),
+		s.getProcessComposeBaseURL(r.Context()),
 		name,
 		offset,
 		limit,
@@ -556,7 +580,7 @@ func (s *Server) handleProcessComposeStart(w http.ResponseWriter, r *http.Reques
 	name := parts[5]
 
 	client := getProcessComposeClient()
-	apiURL := getProcessComposeBaseURL() + "/process/start/" + name
+	apiURL := s.getProcessComposeBaseURL(r.Context()) + "/process/start/" + name
 
 	req, _ := http.NewRequest(http.MethodPost, apiURL, nil)
 	resp, err := client.Do(req)
@@ -604,7 +628,7 @@ func (s *Server) handleProcessComposeStop(w http.ResponseWriter, r *http.Request
 	name := parts[5]
 
 	client := getProcessComposeClient()
-	apiURL := getProcessComposeBaseURL() + "/process/stop/" + name
+	apiURL := s.getProcessComposeBaseURL(r.Context()) + "/process/stop/" + name
 
 	req, _ := http.NewRequest(http.MethodPatch, apiURL, nil)
 	resp, err := client.Do(req)
@@ -652,7 +676,7 @@ func (s *Server) handleProcessComposeRestart(w http.ResponseWriter, r *http.Requ
 	name := parts[5]
 
 	client := getProcessComposeClient()
-	apiURL := getProcessComposeBaseURL() + "/process/restart/" + name
+	apiURL := s.getProcessComposeBaseURL(r.Context()) + "/process/restart/" + name
 
 	req, _ := http.NewRequest(http.MethodPost, apiURL, nil)
 	resp, err := client.Do(req)
@@ -712,7 +736,7 @@ func (s *Server) handleProcessComposeLogsWS(w http.ResponseWriter, r *http.Reque
 
 	// Connect to process-compose WebSocket
 	pcURL := fmt.Sprintf("ws://localhost:%s/process/logs/ws?name=%s&offset=%d&follow=%t",
-		getProcessComposePort(), processName, offset, follow)
+		s.getProcessComposePort(r.Context()), processName, offset, follow)
 
 	pcWS, _, err := websocket.DefaultDialer.Dial(pcURL, nil)
 	if err != nil {
