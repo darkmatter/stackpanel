@@ -35,6 +35,7 @@ type setupManifest struct {
 	Pi            *setupagent.PiState     `json:"pi,omitempty"`
 	Failure       string                  `json:"verificationFailure,omitempty"`
 	LastError     string                  `json:"lastError,omitempty"`
+	SOPS          *setupSOPSConfig        `json:"sops,omitempty"`
 	StudioSession string                  `json:"studioSession,omitempty"`
 	UpdatedAt     time.Time               `json:"updatedAt"`
 	path          string

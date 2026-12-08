@@ -13,7 +13,7 @@ import (
 	"github.com/darkmatter/stackpanel/stackpanel-go/internal/setupagent"
 )
 
-const setupOptionSchemaVersion = 2
+const setupOptionSchemaVersion = 3
 
 type setupOptionSchema struct {
 	Version  int           `json:"version,omitempty"`
@@ -94,7 +94,7 @@ let
   inherit (pkgs) lib;
   options = flake.lib.getOptions { inherit pkgs; };
   roots = [ "enable" "name" "github" "project" "apps" "bun" "go" "turbo" "tasks" "infra"
-    "modules" "devshell" "ide" "gitignore" "ports" "env" "envs"
+    "modules" "devshell" "ide" "gitignore" "ports" "env" "envs" "secrets" "users" "variables"
     "cli" "direnv" "services" "process-compose" "caddy" "checks" "doctor" ];
   selected = o: !(o.internal or false) && !(o.readOnly or false)
     && builtins.elem (builtins.elemAt o.loc 1) roots;

@@ -421,6 +421,9 @@ func runSetupWith(cmd *cobra.Command, opts setupFlags) error {
 
 	nothingToDo := !report.HasChanges() && len(mutations) == 0 && len(decisions) == 0
 	if nothingToDo {
+		if untracked, err := untrackedNixFiles(cmd.Context(), targetDir); err == nil && len(untracked) > 0 {
+			output.Warning(formatUntrackedFilesWarning(untracked))
+		}
 		output.Success("Nothing to do: project is up to date")
 		return nil
 	}
@@ -481,6 +484,9 @@ func runSetupWith(cmd *cobra.Command, opts setupFlags) error {
 	}
 
 	fmt.Fprintln(os.Stderr)
+	if untracked, err := untrackedNixFiles(cmd.Context(), targetDir); err == nil && len(untracked) > 0 {
+		output.Warning(formatUntrackedFilesWarning(untracked))
+	}
 	output.Success("stack setup complete")
 	if !ctx.InDevshell() {
 		output.Dimmed("  Next steps:")

@@ -67,13 +67,12 @@ type setupStage struct {
 	text  string
 }
 
-// SetupConnectState holds live connection details shown on the final Studio step.
+// SetupConnectState holds live connection details shown on the final Studio URL step.
 type SetupConnectState struct {
 	URL              string
-	AgentEndpoint    string
-	DaemonStatus     string
 	TailscaleEnabled bool
 	TailscaleBusy    bool
+	TailscaleURL     string
 	TailscaleError   string
 	BrowserError     string
 }
@@ -273,6 +272,30 @@ func (m setupModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 					m.cursor = max(0, m.cursor-1)
 				case "down", "j":
 					m.cursor = min(len(m.question.options)-1, m.cursor+1)
+				case "y", "Y":
+					if m.question.kind == "single" {
+						if yesIdx, _, ok := yesNoIndices(m.question.options); ok {
+							m.cursor = yesIdx
+							m.submit()
+							break
+						}
+					}
+				case "n", "N":
+					if m.question.kind == "single" {
+						if _, noIdx, ok := yesNoIndices(m.question.options); ok {
+							m.cursor = noIdx
+							m.submit()
+							break
+						}
+					}
+				case "s", "S":
+					if m.question.kind == "single" {
+						if _, noIdx, ok := yesNoIndices(m.question.options); ok && strings.Contains(strings.ToLower(m.question.options[noIdx]), "skip") {
+							m.cursor = noIdx
+							m.submit()
+							break
+						}
+					}
 				case " ":
 					if m.question.kind == "multi" {
 						m.selected[m.cursor] = !m.selected[m.cursor]
@@ -466,8 +489,7 @@ func (u *SetupUI) Verified(text string) {
 }
 func (u *SetupUI) SetConnectState(state SetupConnectState) {
 	state.URL = strings.TrimSpace(setupDisplayText(state.URL))
-	state.AgentEndpoint = strings.TrimSpace(setupDisplayText(state.AgentEndpoint))
-	state.DaemonStatus = strings.TrimSpace(setupDisplayText(state.DaemonStatus))
+	state.TailscaleURL = strings.TrimSpace(setupDisplayText(state.TailscaleURL))
 	state.TailscaleError = strings.TrimSpace(setupDisplayText(state.TailscaleError))
 	state.BrowserError = strings.TrimSpace(setupDisplayText(state.BrowserError))
 	if u.program != nil {
@@ -476,16 +498,35 @@ func (u *SetupUI) SetConnectState(state SetupConnectState) {
 	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	if state.DaemonStatus != "" {
-		fmt.Fprintln(u.out, "Daemon:", state.DaemonStatus)
-	}
 	if state.URL != "" {
-		fmt.Fprintln(u.out, "Open Studio and pair with your local agent:")
+		fmt.Fprintln(u.out, "Open Studio and pair with your agent:")
 		fmt.Fprintln(u.out, state.URL)
 	}
 	if state.TailscaleError != "" {
 		fmt.Fprintln(u.out, "Tailscale error:", state.TailscaleError)
 	}
+}
+
+func yesNoIndices(options []string) (yesIdx, noIdx int, ok bool) {
+	if len(options) != 2 {
+		return -1, -1, false
+	}
+	yesIdx, noIdx = -1, -1
+	for i, opt := range options {
+		lower := strings.ToLower(strings.TrimSpace(opt))
+		switch {
+		case lower == "yes":
+			yesIdx = i
+		case lower == "no" || lower == "skip" || strings.HasPrefix(lower, "no ("):
+			noIdx = i
+		}
+	}
+	return yesIdx, noIdx, yesIdx >= 0 && noIdx >= 0
+}
+
+func isYesNoOptions(options []string) bool {
+	_, _, ok := yesNoIndices(options)
+	return ok
 }
 
 func (u *SetupUI) SetTailscaleToggle(fn func(enable bool)) {

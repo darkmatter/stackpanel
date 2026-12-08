@@ -149,6 +149,9 @@ func runPreflightRun(cmd *cobra.Command, args []string) error {
 				output.Dimmed("  " + note)
 			}
 		}
+		if untracked, err := untrackedNixFiles(cmd.Context(), projectRoot); err == nil && len(untracked) > 0 {
+			output.Warning(formatUntrackedFilesWarning(untracked))
+		}
 		output.Success("Preflight completed")
 	}
 

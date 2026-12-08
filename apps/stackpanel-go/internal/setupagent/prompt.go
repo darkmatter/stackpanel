@@ -244,6 +244,7 @@ Rules:
 - Use only repository files and the supplied context below; do not search /nix/store or external directories. If a required action is blocked by permissions, return {"status":"blocked","summary":"reason"}.
 - .stack/config.nix returns the Stackpanel configuration directly (no outer stackpanel attribute). Accept { pkgs, ... } when using package options. Match option paths and types to optionSchema (replace <name> with the app or entry key).
 - Stackpanel defaults turbo.enable = true and infra.aws.secrets.enable = true (which generates packages/gen/infra and overwrites turbo.json). If the repository already owns turbo.json or does not use Stackpanel infra, set turbo.enable = false and/or infra.aws.secrets.enable = false.
+- SOPS secrets are collected by the host walkthrough (see constraints / Q&A). If the user configured SOPS, reflect those exact choices in .stack/config.nix under secrets (enable = true, backend = "sops", recipients, creation-rules for .stack/secrets/vars/<env>.sops.yaml, sops-age-keys, and optional kms.key-arn) and include them in the plan. If the user skipped SOPS or kept an existing .sops.yaml, do not re-ask SOPS questions or invent placeholder keys.
 - Keep Nix evaluation pure (no --impure) and never disable checks to pass verification.
 
 Supplied context (templates, addons, services, optionSchema):

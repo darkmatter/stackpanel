@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/darkmatter/stackpanel/stackpanel-go/internal/output"
 	"github.com/darkmatter/stackpanel/stackpanel-go/internal/reconcile"
 	"github.com/spf13/cobra"
 )
@@ -245,6 +246,9 @@ func runDoctor(cmd *cobra.Command, args []string) error {
 			Verbose:  verbose,
 			NextStep: "Run 'stack setup' to apply pending changes.",
 		})
+		if untracked, err := untrackedNixFiles(ctx, projectRoot); err == nil && len(untracked) > 0 {
+			output.Warning(formatUntrackedFilesWarning(untracked))
+		}
 	}
 	if ctx.Err() != nil {
 		return fmt.Errorf("doctor stopped: %w", ctx.Err())

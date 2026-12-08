@@ -189,7 +189,9 @@ func (m *setupModel) render() string {
 			}
 			controls = strings.TrimSuffix(controls, "\n")
 			help = "↑↓ choose · Enter continue · Esc cancel"
-			if q.kind == "multi" {
+			if q.kind == "single" && isYesNoOptions(q.options) {
+				help = "y/n or ↑↓ choose · Enter continue · Esc cancel"
+			} else if q.kind == "multi" {
 				help = "↑↓ move · Space toggle · Enter continue · Esc cancel"
 			}
 		}
@@ -280,59 +282,50 @@ func (m *setupModel) render() string {
 }
 
 func (m *setupModel) renderConnectBody(inner int, wrap func(string) string) string {
+	if m.question != nil {
+		return ""
+	}
 	c := m.connect
-	if c.URL == "" && c.DaemonStatus == "" && c.AgentEndpoint == "" {
-		return wrap("Studio will confirm when it connects to your local agent.")
+	if c.URL == "" {
+		return wrap("Preparing your Studio connection…")
 	}
 
 	var lines []string
-	if c.DaemonStatus != "" {
-		lines = append(lines, TextSubtle.Render("Daemon     ")+wrap(c.DaemonStatus))
+	// Never hard-wrap the Studio URL with newlines (which corrupts manual copy).
+	// Render a single-line OSC 8 clickable hyperlink and advertise `c` to copy the exact URL.
+	urlStyle := lipgloss.NewStyle().Foreground(ColorSecondary).Underline(true)
+	displayURL := c.URL
+	truncated := false
+	if lipgloss.Width(displayURL) > inner {
+		displayURL = ansi.Truncate(displayURL, inner, "…")
+		truncated = true
 	}
-	if c.AgentEndpoint != "" {
-		lines = append(lines, TextSubtle.Render("Agent      ")+ansi.Truncate(c.AgentEndpoint, max(8, inner-11), "…"))
+	lines = append(lines, TextSubtle.Render("Studio URL"))
+	lines = append(lines, osc8Link(c.URL, urlStyle.Render(displayURL)))
+	if truncated {
+		lines = append(lines, TextDim.Render(wrap("Press c to copy the full URL, or click the link above.")))
 	}
-	if m.onToggleTailscale != nil || c.TailscaleEnabled || c.TailscaleBusy || c.TailscaleError != "" {
-		var tsValue string
-		switch {
-		case c.TailscaleBusy:
-			tsValue = SpinnerStyle.Render("updating tailscale serve…")
-		case c.TailscaleEnabled:
-			tsValue = RenderSuccess("on · serving agent over tailnet")
-		default:
-			tsValue = TextDim.Render("off · press t for remote access via tailscale serve")
-		}
-		lines = append(lines, TextSubtle.Render("Tailscale  ")+tsValue)
-		if c.TailscaleError != "" {
-			lines = append(lines, RenderWarning(ansi.Wrap(c.TailscaleError, max(8, inner-2), "")))
-		}
+	if c.BrowserError != "" {
+		lines = append(lines, TextDim.Render(wrap(c.BrowserError)))
 	}
-	if c.URL != "" {
-		// Never hard-wrap the Studio URL with newlines (which corrupts manual copy).
-		// Render a single-line OSC 8 clickable hyperlink and advertise `c` to copy the exact URL.
-		urlStyle := lipgloss.NewStyle().Foreground(ColorSecondary).Underline(true)
-		displayURL := c.URL
-		truncated := false
-		if lipgloss.Width(displayURL) > inner {
-			displayURL = ansi.Truncate(displayURL, inner, "…")
-			truncated = true
-		}
-		lines = append(lines, "", TextSubtle.Render("Studio URL"))
-		lines = append(lines, osc8Link(c.URL, urlStyle.Render(displayURL)))
-		if truncated {
-			lines = append(lines, TextDim.Render(wrap("Press c to copy the full URL, or click the link above.")))
-		}
-		if c.BrowserError != "" {
-			lines = append(lines, TextDim.Render(wrap(c.BrowserError)))
-		}
-		if m.copyNotice != "" {
-			if m.copyIsErr {
-				lines = append(lines, RenderError(wrap(m.copyNotice)))
-			} else {
-				lines = append(lines, RenderSuccess(wrap(m.copyNotice)))
-			}
+	if m.copyNotice != "" {
+		if m.copyIsErr {
+			lines = append(lines, RenderError(wrap(m.copyNotice)))
+		} else {
+			lines = append(lines, RenderSuccess(wrap(m.copyNotice)))
 		}
 	}
-	lines = append(lines, "", TextDim.Render(wrap("Studio will confirm when it connects to your agent.")))
+	switch {
+	case c.TailscaleBusy:
+		lines = append(lines, "", SpinnerStyle.Render("Updating tailscale serve…"))
+	case c.TailscaleError != "":
+		lines = append(lines, "", RenderWarning(ansi.Wrap(c.TailscaleError, max(8, inner-2), "")))
+	case c.TailscaleEnabled:
+		tsLine := "Tailscale Serve active"
+		if c.TailscaleURL != "" {
+			tsLine += " · " + c.TailscaleURL
+		}
+		lines = append(lines, "", RenderSuccess(ansi.Truncate(tsLine, inner, "…")))
+	}
 	return strings.Join(lines, "\n")
 }

@@ -265,12 +265,10 @@ func TestSetupConnectURLCopyAndTailscaleToggle(t *testing.T) {
 	m := setupUpdate(
 		newSetupModel(),
 		tea.WindowSizeMsg{Width: 90, Height: 30},
-		setupStage{SetupConnect, "Waiting for Studio to connect…"},
+		setupStage{SetupConnect, "Open Studio and pair with your agent"},
 		setupTailscaleToggleHandler{fn: func(enable bool) { toggled = append(toggled, enable) }},
 		setupConnectMsg{
-			URL:           longURL,
-			AgentEndpoint: "http://127.0.0.1:9876",
-			DaemonStatus:  "launchd · io.stackpanel.agent (all repos)",
+			URL: longURL,
 		},
 	)
 
@@ -283,8 +281,8 @@ func TestSetupConnectURLCopyAndTailscaleToggle(t *testing.T) {
 	if !strings.Contains(plain, "c copy URL") || !strings.Contains(plain, "t Tailscale on") {
 		t.Fatalf("help bar missing copy/tailscale keybinds:\n%s", plain)
 	}
-	if !strings.Contains(plain, "launchd · io.stackpanel.agent") {
-		t.Fatalf("connect view missing global daemon status:\n%s", plain)
+	if strings.Contains(plain, "Daemon") {
+		t.Fatalf("connect URL view should stay focused on the URL, not cram daemon metadata:\n%s", plain)
 	}
 
 	// Press 'c' to copy the exact unbroken URL.
@@ -325,5 +323,31 @@ func TestSetupConnectURLCopyAndTailscaleToggle(t *testing.T) {
 	}
 	if !foundExactLine {
 		t.Fatalf("final transcript did not contain the exact unwrapped URL on its own line:\n%s", transcript)
+	}
+}
+
+func TestSetupYesNoKeyShortcuts(t *testing.T) {
+	answer := make(chan setupAnswer, 1)
+	m := setupUpdate(
+		newSetupModel(),
+		setupStage{SetupConnect, "Connecting…"},
+		setupQuestion{prompt: "Expose over Tailscale?", kind: "single", options: []string{"Yes", "No"}, defaults: []string{"No"}, required: true, answer: answer},
+	)
+	if !strings.Contains(ansi.Strip(m.View()), "y/n") {
+		t.Fatalf("expected y/n shortcut hint in help bar:\n%s", ansi.Strip(m.View()))
+	}
+	setupUpdate(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
+	if got := <-answer; len(got.values) != 1 || got.values[0] != "Yes" {
+		t.Fatalf("pressing y did not submit Yes: %+v", got)
+	}
+
+	answer = make(chan setupAnswer, 1)
+	m = setupUpdate(
+		newSetupModel(),
+		setupQuestion{prompt: "Install agent service?", kind: "single", options: []string{"Yes", "No"}, defaults: []string{"Yes"}, required: true, answer: answer},
+	)
+	setupUpdate(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("n")})
+	if got := <-answer; len(got.values) != 1 || got.values[0] != "No" {
+		t.Fatalf("pressing n did not submit No: %+v", got)
 	}
 }

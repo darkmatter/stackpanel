@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -42,6 +43,39 @@ func TestSetupNixInputsWithoutGit(t *testing.T) {
 	writeSetupGitFile(t, root, "flake.nix", "{}")
 	if err := exposeSetupNixInputs(context.Background(), root); err != nil {
 		t.Fatal(err)
+	}
+	if files, err := untrackedNixFiles(context.Background(), root); err != nil || len(files) != 0 {
+		t.Fatalf("expected no untracked files outside git, got %v, %v", files, err)
+	}
+}
+
+func TestUntrackedNixFilesWarningMentionsGitAddN(t *testing.T) {
+	root := setupGitFixture(t)
+	writeSetupGitFile(t, root, "new.go", "package main\n")
+	writeSetupGitFile(t, root, ".stack/gen/ignored.nix", "{}\n")
+
+	files, err := untrackedNixFiles(context.Background(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 2 {
+		t.Fatalf("expected 2 untracked non-generated files, got %v", files)
+	}
+	warning := formatUntrackedFilesWarning(files)
+	if !strings.Contains(warning, "git add -N") || !strings.Contains(warning, "new.go") {
+		t.Fatalf("warning missing git add -N guidance or filename: %q", warning)
+	}
+
+	// After git add -N, untrackedNixFiles returns empty and warning is empty.
+	if err := exposeSetupNixInputs(context.Background(), root); err != nil {
+		t.Fatal(err)
+	}
+	after, err := untrackedNixFiles(context.Background(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after) != 0 || formatUntrackedFilesWarning(after) != "" {
+		t.Fatalf("expected no untracked files after git add -N, got %v", after)
 	}
 }
 

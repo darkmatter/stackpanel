@@ -47,6 +47,7 @@ func TestEnsureGlobalAgentServiceReusesMultiProjectDaemon(t *testing.T) {
 		srv.URL,
 		"https://stackpanel.com",
 		port,
+		true,
 		nil,
 	)
 	if err != nil {
@@ -80,6 +81,7 @@ func TestEnsureGlobalAgentServiceRejectsLegacySingleProjectAgentForOtherRepo(t *
 		srv.URL,
 		"https://stackpanel.com",
 		port,
+		true,
 		nil,
 	)
 	if err == nil || !strings.Contains(err.Error(), "single-project agent") {

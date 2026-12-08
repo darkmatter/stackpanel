@@ -46,7 +46,7 @@ func runSetupRuntime(
 	}
 	studio, _ := url.Parse(base)
 	origin := studio.Scheme + "://" + studio.Host
-	ui.Stage(tui.SetupConnect, "Setting up global Stackpanel agent daemon…")
+	ui.Stage(tui.SetupConnect, "Connecting your repository to Studio…")
 	mgr, err := userconfig.NewManager()
 	if err != nil {
 		return "", "", err
@@ -60,12 +60,36 @@ func runSetupRuntime(
 		port = config.DefaultConfig().Port
 	}
 	localEndpoint := "http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+
+	// Step 1: Ask whether to install the single global agent service (if not already installed).
+	installService := false
+	if port == config.DefaultConfig().Port {
+		if svcMgr, svcErr := service.NewManager(); svcErr == nil {
+			if st, stErr := svcMgr.Status(); stErr == nil && st.Installed {
+				installService = true
+			} else {
+				ans, askErr := ui.Ask(
+					fmt.Sprintf("Install the global Stackpanel agent service (%s) so all repos stay connected?", svcMgr.Backend()),
+					"single",
+					[]string{"Yes", "No"},
+					[]string{"Yes"},
+					true,
+				)
+				if askErr != nil {
+					return "", "", askErr
+				}
+				installService = len(ans) > 0 && ans[0] == "Yes"
+			}
+		}
+	}
+
+	ui.Progress("Starting Stackpanel agent…")
 	startCtx, cancelStart := context.WithTimeoutCause(
 		ctx,
 		45*time.Second,
 		fmt.Errorf("global agent did not start; inspect %s or run 'stack agent service logs'", setupAgentLogPath()),
 	)
-	health, daemonStatus, err := ensureGlobalAgentService(startCtx, root, executable, localEndpoint, origin, port, ui)
+	health, daemonStatus, err := ensureGlobalAgentService(startCtx, root, executable, localEndpoint, origin, port, installService, ui)
 	cancelStart()
 	if err != nil {
 		return "", "", err
@@ -76,9 +100,47 @@ func runSetupRuntime(
 		return "", "", err
 	}
 
+	// Step 2: Ask whether to expose the agent over Tailscale Serve for remote access.
 	activeEndpoint := localEndpoint
 	tsEnabled := false
-	if existingTS := tailscaleServeEndpoint(ctx, port); existingTS != "" {
+	existingTS := tailscaleServeEndpoint(ctx, port)
+	if !opts.noBrowser {
+		tsDefault := "No"
+		if existingTS != "" {
+			tsDefault = "Yes"
+		}
+		ans, askErr := ui.Ask(
+			"Expose the agent over Tailscale Serve for remote access?",
+			"single",
+			[]string{"Yes", "No"},
+			[]string{tsDefault},
+			true,
+		)
+		if askErr != nil {
+			return "", "", askErr
+		}
+		wantTS := len(ans) > 0 && ans[0] == "Yes"
+		if wantTS {
+			if existingTS != "" {
+				activeEndpoint = existingTS
+				tsEnabled = true
+			} else {
+				ui.Progress("Enabling Tailscale Serve…")
+				tsURL, tsErr := tailscaleServeEnable(ctx, port)
+				if tsErr != nil {
+					ui.Warning("Tailscale Serve failed: " + tsErr.Error() + " (press t on the next step to retry)")
+				} else {
+					activeEndpoint = tsURL
+					tsEnabled = true
+				}
+			}
+		} else if existingTS != "" {
+			ui.Progress("Disabling Tailscale Serve…")
+			if tsErr := tailscaleServeDisable(ctx, port); tsErr != nil {
+				ui.Warning("Could not disable Tailscale Serve: " + tsErr.Error())
+			}
+		}
+	} else if existingTS != "" {
 		activeEndpoint = existingTS
 		tsEnabled = true
 	}
@@ -99,6 +161,8 @@ func runSetupRuntime(
 	if err != nil {
 		return "", "", err
 	}
+
+	// Step 3: Show the Studio URL (with `c` to copy and `t` to toggle Tailscale).
 	if !opts.noBrowser {
 		var mu sync.Mutex
 		currentEndpoint := activeEndpoint
@@ -114,12 +178,15 @@ func runSetupRuntime(
 			if err != nil {
 				return "", err
 			}
+			tsURL := ""
+			if currentTSEnabled {
+				tsURL = currentEndpoint
+			}
 			ui.SetConnectState(tui.SetupConnectState{
 				URL:              link,
-				AgentEndpoint:    currentEndpoint,
-				DaemonStatus:     daemonStatus,
 				TailscaleEnabled: currentTSEnabled,
 				TailscaleBusy:    tsBusy,
+				TailscaleURL:     tsURL,
 				TailscaleError:   tsErr,
 				BrowserError:     browserErrMsg,
 			})
@@ -243,14 +310,16 @@ func resumeSetupStudioSession(
 	return session, state.save()
 }
 
-// ensureGlobalAgentService installs and starts the single per-user Stackpanel
-// agent daemon (launchd on macOS, systemd --user on Linux) that serves all
-// registered repositories. Falls back to a detached global background agent
-// when an OS service manager is unavailable or a custom --agent-port is requested.
+// ensureGlobalAgentService starts or reuses the single per-user Stackpanel
+// agent daemon that serves all registered repositories. When installService is
+// true on the default port, it installs and starts the OS login service
+// (launchd on macOS, systemd --user on Linux), falling back to a detached
+// global background daemon when no OS service manager is available.
 func ensureGlobalAgentService(
 	ctx context.Context,
 	root, executable, endpoint, origin string,
 	port int,
+	installService bool,
 	ui *tui.SetupUI,
 ) (setupsession.Health, string, error) {
 	client := &http.Client{Timeout: time.Second}
@@ -297,8 +366,8 @@ func ensureGlobalAgentService(
 		)
 	}
 
-	// 2. For the default port, install & start the single global OS login service.
-	if defaultPort && svcErr == nil {
+	// 2. When requested on the default port, install & start the OS login service.
+	if installService && defaultPort && svcErr == nil {
 		execPath := executable
 		if resolved, err := service.ResolveExecutable(""); err == nil {
 			execPath = resolved.Path
@@ -320,7 +389,7 @@ func ensureGlobalAgentService(
 		}
 	}
 
-	// 3. Fallback: start a detached global agent from $HOME (not pinned to one repo).
+	// 3. Fallback (or user chose No to login service): start a detached global agent from $HOME.
 	health, err := startDetachedGlobalAgent(ctx, executable, endpoint, origin, port, client, validate)
 	if err != nil {
 		return setupsession.Health{}, "", err

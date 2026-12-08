@@ -153,6 +153,11 @@ func runAgentSetup(cmd *cobra.Command, opts setupFlags) (retErr error) {
 	if err := state.save(); err != nil {
 		return err
 	}
+	if state.Stage == "inspection" && state.SOPS == nil {
+		if err := runSetupSOPSWalkthrough(cmd.Context(), root, ui, state); err != nil {
+			return err
+		}
+	}
 	var debug io.Writer = io.Discard
 	if opts.agentLog != "" {
 		file, err := os.OpenFile(opts.agentLog, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
@@ -286,6 +291,9 @@ func runAgentSetup(cmd *cobra.Command, opts setupFlags) (retErr error) {
 		state.Stage = "complete"
 		if err := state.save(); err != nil {
 			return err
+		}
+		if untracked, err := untrackedNixFiles(cmd.Context(), root); err == nil && len(untracked) > 0 {
+			ui.Warning(formatUntrackedFilesWarning(untracked))
 		}
 		ui.ShowResultWithURL(summary, studioLink)
 		if opts.tmp {
