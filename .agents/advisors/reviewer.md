@@ -15,3 +15,6 @@
 ## 2026-12-07 commit proposal (stack update command)
 - Split (feature vs advisor log) fine. Both summaries past tense again ("Added ..."); conventional commits expect lowercase imperative ("add stack update command with direnv notices"). Third time this recurs.
 - Side note: update check is wired twice (direnvrc `_stackpanel_check_updates` after use_nix and cli.nix shellHook under DIRENV_IN_ENVRC); __STACKPANEL_UPDATE_NOTICED is not exported from the shellHook, so the guard may not dedupe → possible double banner. Not commit-scope.
+
+## 2026-12-07 commit proposal (global agent service + apex domain)
+- 3-way split (agent feature / domain consolidation / advisor log) sound. Commit 2 typed `refactor` but drops local.stackpanel.com host + cross-subdomain cookies (behavior change) → advised feat/chore(infra), maybe `!`. Summaries past tense again (4th time). Spec doc edit mixes both themes; sits in commit 1.
