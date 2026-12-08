@@ -72,6 +72,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"status":         "ok",
 		"setup_version":  1,
 		"multi_project":  true,
+		"pid":            os.Getpid(),
 		"devshell_ready": devshellReady,
 		"has_project":    hasProject,
 		"agent_id":       s.jwtManager.GetAgentID(),

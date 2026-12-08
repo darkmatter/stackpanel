@@ -23,7 +23,15 @@ func newLaunchdManager(home string) *launchdManager {
 	return &launchdManager{
 		home: home,
 		runCmd: func(name string, args ...string) ([]byte, error) {
-			return exec.Command(name, args...).CombinedOutput()
+			bin := name
+			if name == "launchctl" {
+				if _, err := exec.LookPath("launchctl"); err != nil {
+					if _, statErr := os.Stat("/bin/launchctl"); statErr == nil {
+						bin = "/bin/launchctl"
+					}
+				}
+			}
+			return exec.Command(bin, args...).CombinedOutput()
 		},
 		uidFunc: currentUID,
 	}
@@ -227,7 +235,7 @@ func (m *launchdManager) Status() (*Status, error) {
 	out, err := m.runCmd("launchctl", "print", m.serviceTarget())
 	if err == nil {
 		text := string(out)
-		st.Running = strings.Contains(text, "state = running")
+		st.Running = strings.Contains(text, "state = running") || strings.Contains(text, "pid = ")
 		st.Detail = firstMatchingLine(text, "state = ")
 	}
 	return st, nil

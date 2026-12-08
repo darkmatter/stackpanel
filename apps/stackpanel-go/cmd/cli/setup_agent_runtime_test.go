@@ -105,4 +105,8 @@ func TestParseListeningAgentPID(t *testing.T) {
 	if got := parseLsofAgentPID("p98765\ncpython3\n"); got != 0 {
 		t.Fatalf("parseLsofAgentPID matched unrelated process: %d", got)
 	}
+	hint := manualStopAgentHint(9876)
+	if !strings.Contains(hint, "stack agent service stop") || !strings.Contains(hint, "9876") {
+		t.Fatalf("manual stop hint missing actionable command: %q", hint)
+	}
 }

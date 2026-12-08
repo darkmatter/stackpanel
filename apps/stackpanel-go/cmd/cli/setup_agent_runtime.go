@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -347,13 +348,14 @@ func ensureGlobalAgentService(
 	// 1. Check if an agent is already responding on endpoint.
 	existingHealth, healthErr := setupsession.ReadHealth(client, endpoint)
 	if healthErr == nil {
-		// If the user didn't ask to install the OS service (or it's already installed
-		// and healthy with multi-project support), reuse the running agent directly.
+		// If the OS service is already installed and the agent on endpoint is
+		// healthy and passes validation (multi-project), reuse it directly without
+		// trying to stop or reinstall it — /health already proves it is running.
 		svcInstalled := false
 		svcBackend := ""
 		if defaultPort && svcErr == nil {
 			if st, stErr := svcMgr.Status(); stErr == nil {
-				svcInstalled = st.Installed && st.Running
+				svcInstalled = st.Installed
 				svcBackend = st.Backend
 			}
 		}
@@ -366,11 +368,14 @@ func ensureGlobalAgentService(
 			}
 			return existingHealth, fmt.Sprintf("running on %s (all repos)", endpoint), nil
 		}
-		// If the user explicitly asked to install the global service on the default
-		// port, replace the older/unmanaged Stackpanel agent holding that port.
+		// If the user asked to install the global service on the default port and
+		// the running agent is unmanaged or outdated, stop it cleanly first.
 		if installService && defaultPort && svcErr == nil {
 			if ui != nil {
-				ui.Progress("Replacing existing unmanaged Stackpanel agent with global service…")
+				ui.Progress("Replacing existing Stackpanel agent with global service…")
+			}
+			if svcInstalled {
+				_ = svcMgr.Stop()
 			}
 			if err := stopUnmanagedAgentOnPort(ctx, port, endpoint); err != nil {
 				return existingHealth, "", fmt.Errorf("could not stop existing agent on %s before installing service: %w", endpoint, err)
@@ -445,12 +450,20 @@ var ssPIDPattern = regexp.MustCompile(`"([^"]+)",pid=(\d+)`)
 // listening on port so the global OS service can bind that port cleanly.
 func stopUnmanagedAgentOnPort(ctx context.Context, port int, endpoint string) error {
 	// Double-check the listener is actually a Stackpanel agent before signalling anything.
-	if _, err := setupsession.ReadHealth(&http.Client{Timeout: time.Second}, endpoint); err != nil {
+	health, err := setupsession.ReadHealth(&http.Client{Timeout: time.Second}, endpoint)
+	if err != nil {
 		return nil
 	}
-	pid := findListeningAgentPID(ctx, port)
+	pid := health.PID
 	if pid <= 0 || pid == os.Getpid() {
-		return fmt.Errorf("could not identify PID of running agent on port %d; stop it manually and retry", port)
+		pid = findListeningAgentPID(ctx, port)
+	}
+	if pid <= 0 || pid == os.Getpid() {
+		return fmt.Errorf(
+			"could not identify PID of running agent on port %d; stop it with %s and retry",
+			port,
+			manualStopAgentHint(port),
+		)
 	}
 	_ = syscall.Kill(pid, syscall.SIGTERM)
 	u, _ := url.Parse(endpoint)
@@ -472,7 +485,19 @@ func stopUnmanagedAgentOnPort(ctx context.Context, port int, endpoint string) er
 		conn.Close()
 		time.Sleep(100 * time.Millisecond)
 	}
-	return fmt.Errorf("timed out waiting for existing agent (pid %d) to release port %d", pid, port)
+	return fmt.Errorf(
+		"timed out waiting for existing agent (pid %d) to release port %d; run `kill %d` or `stack agent service stop` and retry",
+		pid,
+		port,
+		pid,
+	)
+}
+
+func manualStopAgentHint(port int) string {
+	if runtime.GOOS == "darwin" {
+		return fmt.Sprintf("`stack agent service stop` (or `kill $(/usr/sbin/lsof -t -iTCP:%d -sTCP:LISTEN)`)", port)
+	}
+	return fmt.Sprintf("`stack agent service stop` (or `ss -tlnp 'sport = :%d'` to find and kill its PID)", port)
 }
 
 func findListeningAgentPID(ctx context.Context, port int) int {
@@ -481,24 +506,52 @@ func findListeningAgentPID(ctx context.Context, port int) int {
 			return info.PID
 		}
 	}
+	// Inside a Nix devshell, XDG_STATE_HOME may differ from launchd/systemd's
+	// default ~/.local/state; check the standard path as well.
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		name := "runtime.json"
+		if port != 0 && port != 9876 {
+			name = fmt.Sprintf("runtime-%d.json", port)
+		}
+		fallbackPath := filepath.Join(home, ".local", "state", "stackpanel", "agent", name)
+		if data, err := os.ReadFile(fallbackPath); err == nil {
+			var info service.RuntimeInfo
+			if jsonErr := json.Unmarshal(data, &info); jsonErr == nil && info.PID > 0 && info.PID != os.Getpid() {
+				if syscall.Kill(info.PID, 0) == nil {
+					return info.PID
+				}
+			}
+		}
+	}
 	runCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 
 	// Linux: `ss -tlnp sport = :<port>`
-	if ssPath, err := exec.LookPath("ss"); err == nil {
+	for _, candidate := range []string{"ss", "/usr/sbin/ss", "/sbin/ss"} {
+		ssPath, err := exec.LookPath(candidate)
+		if err != nil {
+			continue
+		}
 		if out, err := exec.CommandContext(runCtx, ssPath, "-tlnp", fmt.Sprintf("sport = :%d", port)).CombinedOutput(); err == nil {
 			if pid := parseSSAgentPID(string(out)); pid > 0 {
 				return pid
 			}
 		}
+		break
 	}
-	// macOS / Linux fallback: `lsof -nP -iTCP:<port> -sTCP:LISTEN -F pc`
-	if lsofPath, err := exec.LookPath("lsof"); err == nil {
+	// macOS / Linux fallback: check both PATH and /usr/sbin/lsof (clean Nix
+	// devshells on macOS often omit /usr/sbin from PATH).
+	for _, candidate := range []string{"lsof", "/usr/sbin/lsof", "/usr/bin/lsof"} {
+		lsofPath, err := exec.LookPath(candidate)
+		if err != nil {
+			continue
+		}
 		if out, err := exec.CommandContext(runCtx, lsofPath, "-nP", fmt.Sprintf("-iTCP:%d", port), "-sTCP:LISTEN", "-F", "pc").CombinedOutput(); err == nil {
 			if pid := parseLsofAgentPID(string(out)); pid > 0 {
 				return pid
 			}
 		}
+		break
 	}
 	return 0
 }

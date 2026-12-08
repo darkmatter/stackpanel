@@ -146,6 +146,7 @@ type Health struct {
 	ProjectRoot   string `json:"project_root"`
 	DevshellReady bool   `json:"devshell_ready"`
 	MultiProject  bool   `json:"multi_project"`
+	PID           int    `json:"pid,omitempty"`
 	Status        string `json:"status"`
 	AgentID       string `json:"agent_id"`
 	SetupVersion  int    `json:"setup_version"`
