@@ -133,10 +133,19 @@ func resolvePortTarget(args []string, repoFlag, serviceFlag string) (string, str
 	}
 }
 
-var ports = &cobra.Command{
-	Use:   "port [owner/repo[/service] | service] [service]",
-	Short: "Deterministic stable port assignment for services",
-	Long: `Compute a port using the Stackpanel conventional port assignment algorithm.
+var ports = newPortCmd()
+
+func newPortCmd() *cobra.Command {
+	return newPortCmdWithEval(evalPortsConfig)
+}
+
+func newPortCmdWithEval(
+	evalFn func(context.Context) (portsConfig, error),
+) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "port [owner/repo[/service] | service] [service]",
+		Short: "Deterministic stable port assignment for services",
+		Long: `Compute a port using the Stackpanel conventional port assignment algorithm.
 
 Stackpanel uses a simple deterministic algorithm to assign stable ports to development services.
 The convention affords a couple of conveniences:
@@ -166,7 +175,7 @@ To keep it simple, there is no conflict resolution mechanism - if you run into t
 service name or add a prefix to it.
 
 `,
-	Example: `  # Base port for the current project
+		Example: `  # Base port for the current project
   stack port
 
   # Service port for the current project
@@ -179,45 +188,48 @@ service name or add a prefix to it.
   stack port foo/bar/postgres
   stack port foo/bar postgres
   stack port foo/bar --service postgres`,
-	Args: cobra.MaximumNArgs(2),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		serviceFlag, _ := cmd.Flags().GetString("service")
-		repoFlag, _ := cmd.Flags().GetString("repo")
+		Args: cobra.MaximumNArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			serviceFlag, _ := cmd.Flags().GetString("service")
+			repoFlag, _ := cmd.Flags().GetString("repo")
 
-		repo, service, err := resolvePortTarget(args, repoFlag, serviceFlag)
-		if err != nil {
+			repo, service, err := resolvePortTarget(args, repoFlag, serviceFlag)
+			if err != nil {
+				return err
+			}
+
+			if repo == "" {
+				ctx := cmd.Context()
+				if ctx == nil {
+					ctx = context.Background()
+				}
+				config, err := evalFn(ctx)
+				if err != nil {
+					return err
+				}
+				repo, err = projectRepoFromConfig(config)
+				if err != nil {
+					return err
+				}
+			}
+
+			var port int
+			if service != "" {
+				port = svc.StablePort(repo, service)
+			} else {
+				port = svc.BasePort(repo)
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "%d\n", port)
 			return err
-		}
+		},
+	}
 
-		if repo == "" {
-			ctx := cmd.Context()
-			if ctx == nil {
-				ctx = context.Background()
-			}
-			config, err := evalPortsConfig(ctx)
-			if err != nil {
-				return err
-			}
-			repo, err = projectRepoFromConfig(config)
-			if err != nil {
-				return err
-			}
-		}
-
-		var port int
-		if service != "" {
-			port = svc.StablePort(repo, service)
-		} else {
-			port = svc.BasePort(repo)
-		}
-		_, err = fmt.Fprintf(cmd.OutOrStdout(), "%d\n", port)
-		return err
-	},
+	cmd.Flags().
+		String("repo", "", "git repo formatted as `owner/repo` to use for port computation")
+	cmd.Flags().String("service", "", "service name to use for port computation")
+	return cmd
 }
 
 func init() {
-	ports.Flags().
-		String("repo", "", "git repo formatted as `owner/repo` to use for port computation")
-	ports.Flags().String("service", "", "service name to use for port computation")
 	rootCmd.AddCommand(ports)
 }
