@@ -154,7 +154,7 @@ func (m *setupModel) render() string {
 	help := "Ctrl+D details · Esc cancel"
 	if q := m.question; q != nil {
 		controls = TextBold.Render(wrap(setupDisplayText(q.prompt))) + "\n"
-		if q.kind == "text" {
+		if q.kind == "text" || q.kind == "secret" {
 			m.input.Width = max(1, inner-2)
 			controls += m.input.View()
 			help = "Enter continue · Esc cancel"

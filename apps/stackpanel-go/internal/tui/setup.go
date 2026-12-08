@@ -204,9 +204,16 @@ func (m setupModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 				m.cursor = i
 			}
 		}
-		if msg.kind == "text" {
-			if len(msg.defaults) > 0 {
-				m.input.Placeholder = setupDisplayText(msg.defaults[0])
+		if msg.kind == "text" || msg.kind == "secret" {
+			if msg.kind == "secret" {
+				m.input.EchoMode = textinput.EchoPassword
+				m.input.EchoCharacter = '•'
+				m.input.Placeholder = "Paste API key…"
+			} else {
+				m.input.EchoMode = textinput.EchoNormal
+				if len(msg.defaults) > 0 {
+					m.input.Placeholder = setupDisplayText(msg.defaults[0])
+				}
 			}
 			cmd = m.input.Focus()
 		}
@@ -263,7 +270,7 @@ func (m setupModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			if msg.Type == tea.KeyEnter {
 				m.submit()
-			} else if m.question.kind == "text" {
+			} else if m.question.kind == "text" || m.question.kind == "secret" {
 				m.input, cmd = m.input.Update(msg)
 				m.validation = ""
 			} else {
@@ -307,7 +314,7 @@ func (m setupModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	case spinner.TickMsg:
 		m.spinner, cmd = m.spinner.Update(msg)
 	default:
-		if m.question != nil && m.question.kind == "text" {
+		if m.question != nil && (m.question.kind == "text" || m.question.kind == "secret") {
 			m.input, cmd = m.input.Update(message)
 		}
 	}
@@ -322,7 +329,7 @@ func (m *setupModel) submit() {
 	q := m.question
 	var values []string
 	switch q.kind {
-	case "text":
+	case "text", "secret":
 		if text := strings.TrimSpace(m.input.Value()); text != "" {
 			values = []string{text}
 		} else {
@@ -341,7 +348,7 @@ func (m *setupModel) submit() {
 	}
 	if q.required && len(values) == 0 {
 		m.validation = "Please enter an answer."
-		if q.kind != "text" {
+		if q.kind != "text" && q.kind != "secret" {
 			m.validation = "Select at least one option with Space."
 		}
 		return
@@ -467,6 +474,17 @@ func (u *SetupUI) Ask(prompt, kind string, options, defaults []string, required 
 		return nil, context.Canceled
 	}
 }
+func (u *SetupUI) AskSecret(prompt string, required bool) (string, error) {
+	values, err := u.Ask(prompt, "secret", nil, nil, required)
+	if err != nil {
+		return "", err
+	}
+	if len(values) == 0 {
+		return "", nil
+	}
+	return strings.TrimSpace(values[0]), nil
+}
+
 func (u *SetupUI) ReviewPlan(summary string) (string, error) {
 	u.Stage(SetupPlan, "Review your onboarding plan")
 	if u.program != nil {

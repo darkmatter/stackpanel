@@ -28,20 +28,33 @@ type piBackend struct {
 	key   string
 }
 
+// RequiredPiEnvVar returns the API key environment variable needed for a Pi
+// model spec (OPENAI_API_KEY or ANTHROPIC_API_KEY).
+func RequiredPiEnvVar(spec string) (string, error) {
+	if !strings.HasPrefix(spec, "openai/") && !strings.HasPrefix(spec, "anthropic/") {
+		return "", errors.New("Pi requires --agent-model=openai/<model> or --agent-model=anthropic/<model>")
+	}
+	model, err := coding.ResolveModel(spec)
+	if err != nil {
+		return "", err
+	}
+	if model.Provider == "anthropic" {
+		return "ANTHROPIC_API_KEY", nil
+	}
+	return "OPENAI_API_KEY", nil
+}
+
 // NewPiAgent resolves a pinned catalog model and API credential without making
 // a network request. This experiment deliberately leaves subscription OAuth to
 // the existing native CLI backends.
 func NewPiAgent(spec string) (Agent, error) {
-	if !strings.HasPrefix(spec, "openai/") && !strings.HasPrefix(spec, "anthropic/") {
-		return Agent{}, errors.New("Pi requires --agent-model=openai/<model> or --agent-model=anthropic/<model>")
+	env, err := RequiredPiEnvVar(spec)
+	if err != nil {
+		return Agent{}, err
 	}
 	model, err := coding.ResolveModel(spec)
 	if err != nil {
 		return Agent{}, err
-	}
-	env := "OPENAI_API_KEY"
-	if model.Provider == "anthropic" {
-		env = "ANTHROPIC_API_KEY"
 	}
 	key := strings.TrimSpace(os.Getenv(env))
 	if key == "" {

@@ -351,3 +351,23 @@ func TestSetupYesNoKeyShortcuts(t *testing.T) {
 		t.Fatalf("pressing n did not submit No: %+v", got)
 	}
 }
+
+func TestSetupSecretInputMasksKeyAndSubmitsExactValue(t *testing.T) {
+	answer := make(chan setupAnswer, 1)
+	m := setupUpdate(
+		newSetupModel(),
+		setupQuestion{prompt: "Enter OPENAI_API_KEY", kind: "secret", required: true, answer: answer},
+		tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("sk-secret-1234")},
+	)
+	plain := ansi.Strip(m.View())
+	if strings.Contains(plain, "sk-secret-1234") {
+		t.Fatalf("secret input leaked plaintext into view:\n%s", plain)
+	}
+	if !strings.Contains(plain, "•") {
+		t.Fatalf("secret input did not render masked characters:\n%s", plain)
+	}
+	setupUpdate(m, tea.KeyMsg{Type: tea.KeyEnter})
+	if got := <-answer; len(got.values) != 1 || got.values[0] != "sk-secret-1234" {
+		t.Fatalf("secret input did not submit exact value: %+v", got)
+	}
+}
