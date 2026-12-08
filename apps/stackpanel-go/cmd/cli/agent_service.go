@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"time"
 
 	"github.com/darkmatter/stackpanel/stackpanel-go/internal/agent/service"
@@ -97,12 +98,34 @@ func runAgentServiceInstall(cmd *cobra.Command, _ []string) error {
 	port, _ := cmd.Flags().GetInt("port")
 	remote, _ := cmd.Flags().GetBool("remote")
 
-	resolved, err := service.ResolveExecutable(execPath)
-	if err != nil {
-		return err
+	var execChosen string
+	var gcProne bool
+	if execPath != "" {
+		resolved, err := service.ResolveExecutable(execPath)
+		if err != nil {
+			return err
+		}
+		execChosen, gcProne = resolved.Path, resolved.GCProne
+	} else {
+		self, _ := os.Executable()
+		execChosen = preferredServiceExecutable(self)
+		resolved, _ := service.ResolveExecutable(execChosen)
+		gcProne = resolved.GCProne
 	}
+
+	// If an unmanaged Stackpanel agent is already occupying the port, stop it
+	// cleanly so the newly installed service can take over.
+	endpoint := fmt.Sprintf("http://127.0.0.1:%d", port)
+	if st, stErr := mgr.Status(); stErr != nil || !st.Running {
+		if _, healthErr := setupsession.ReadHealth(&http.Client{Timeout: time.Second}, endpoint); healthErr == nil {
+			if err := stopUnmanagedAgentOnPort(cmd.Context(), port, endpoint); err != nil {
+				return fmt.Errorf("stop existing agent on %s: %w", endpoint, err)
+			}
+		}
+	}
+
 	if err := mgr.Install(service.InstallOptions{
-		ExecPath: resolved.Path,
+		ExecPath: execChosen,
 		Port:     port,
 		Remote:   remote,
 		Force:    force,
@@ -111,9 +134,9 @@ func runAgentServiceInstall(cmd *cobra.Command, _ []string) error {
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "Installed global Stackpanel agent service (%s)\n", mgr.Backend())
 	fmt.Fprintf(cmd.OutOrStdout(), "  Service:    %s\n", mgr.ServicePath())
-	fmt.Fprintf(cmd.OutOrStdout(), "  Executable: %s\n", resolved.Path)
-	if resolved.GCProne {
-		fmt.Fprintf(cmd.ErrOrStderr(), "Warning: %s is inside /nix/store and may be garbage-collected after upgrades. Reinstall with a stable PATH binary or --exec.\n", resolved.Path)
+	fmt.Fprintf(cmd.OutOrStdout(), "  Executable: %s\n", execChosen)
+	if gcProne {
+		fmt.Fprintf(cmd.ErrOrStderr(), "Warning: %s is inside /nix/store and may be garbage-collected after upgrades. Reinstall with a stable PATH binary or --exec.\n", execChosen)
 	}
 	return nil
 }

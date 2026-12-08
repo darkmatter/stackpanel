@@ -11,9 +11,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -342,21 +344,43 @@ func ensureGlobalAgentService(
 	svcMgr, svcErr := service.NewManager()
 	defaultPort := port == config.DefaultConfig().Port
 
-	// 1. Reuse an already-healthy global agent.
-	if health, err := setupsession.ReadHealth(client, endpoint); err == nil {
-		if err := validate(health); err != nil {
-			return health, "", err
-		}
+	// 1. Check if an agent is already responding on endpoint.
+	existingHealth, healthErr := setupsession.ReadHealth(client, endpoint)
+	if healthErr == nil {
+		// If the user didn't ask to install the OS service (or it's already installed
+		// and healthy with multi-project support), reuse the running agent directly.
+		svcInstalled := false
+		svcBackend := ""
 		if defaultPort && svcErr == nil {
-			if st, stErr := svcMgr.Status(); stErr == nil && st.Installed {
-				return health, fmt.Sprintf("%s · running for all repos", st.Backend), nil
+			if st, stErr := svcMgr.Status(); stErr == nil {
+				svcInstalled = st.Installed && st.Running
+				svcBackend = st.Backend
 			}
-			return health, "running for all repos (run 'stack agent service install' for login auto-start)", nil
 		}
-		return health, fmt.Sprintf("running on %s (all repos)", endpoint), nil
+		if (!installService || !defaultPort || svcErr != nil || svcInstalled) && validate(existingHealth) == nil {
+			if svcInstalled {
+				return existingHealth, fmt.Sprintf("%s · running for all repos", svcBackend), nil
+			}
+			if defaultPort && svcErr == nil {
+				return existingHealth, "running for all repos (run 'stack agent service install' for login auto-start)", nil
+			}
+			return existingHealth, fmt.Sprintf("running on %s (all repos)", endpoint), nil
+		}
+		// If the user explicitly asked to install the global service on the default
+		// port, replace the older/unmanaged Stackpanel agent holding that port.
+		if installService && defaultPort && svcErr == nil {
+			if ui != nil {
+				ui.Progress("Replacing existing unmanaged Stackpanel agent with global service…")
+			}
+			if err := stopUnmanagedAgentOnPort(ctx, port, endpoint); err != nil {
+				return existingHealth, "", fmt.Errorf("could not stop existing agent on %s before installing service: %w", endpoint, err)
+			}
+		} else if err := validate(existingHealth); err != nil {
+			return existingHealth, "", err
+		}
 	}
 
-	// Never start a second process over a port occupied by something else.
+	// Never start a second process over a port occupied by a non-Stackpanel process.
 	u, _ := url.Parse(endpoint)
 	if conn, err := net.DialTimeout("tcp", u.Host, time.Second); err == nil {
 		conn.Close()
@@ -368,10 +392,7 @@ func ensureGlobalAgentService(
 
 	// 2. When requested on the default port, install & start the OS login service.
 	if installService && defaultPort && svcErr == nil {
-		execPath := executable
-		if resolved, err := service.ResolveExecutable(""); err == nil {
-			execPath = resolved.Path
-		}
+		execPath := preferredServiceExecutable(executable)
 		installErr := svcMgr.Install(service.InstallOptions{
 			ExecPath: execPath,
 			Port:     port,
@@ -395,6 +416,118 @@ func ensureGlobalAgentService(
 		return setupsession.Health{}, "", err
 	}
 	return health, fmt.Sprintf("background daemon on %s (all repos)", endpoint), nil
+}
+
+// preferredServiceExecutable uses the stable PATH symlink (e.g.
+// ~/.nix-profile/bin/stack) only when it resolves to the same binary that is
+// currently running. Otherwise (such as running a freshly built ./stack while
+// an older binary is in ~/.nix-profile), it keeps the current executable so the
+// installed service matches the running version.
+func preferredServiceExecutable(currentExec string) string {
+	resolved, err := service.ResolveExecutable("")
+	if err != nil || resolved.Path == "" {
+		return currentExec
+	}
+	if currentExec == "" {
+		return resolved.Path
+	}
+	curReal, err1 := filepath.EvalSymlinks(currentExec)
+	resReal, err2 := filepath.EvalSymlinks(resolved.Path)
+	if err1 == nil && err2 == nil && curReal == resReal {
+		return resolved.Path
+	}
+	return currentExec
+}
+
+var ssPIDPattern = regexp.MustCompile(`"([^"]+)",pid=(\d+)`)
+
+// stopUnmanagedAgentOnPort gracefully stops a confirmed Stackpanel agent
+// listening on port so the global OS service can bind that port cleanly.
+func stopUnmanagedAgentOnPort(ctx context.Context, port int, endpoint string) error {
+	// Double-check the listener is actually a Stackpanel agent before signalling anything.
+	if _, err := setupsession.ReadHealth(&http.Client{Timeout: time.Second}, endpoint); err != nil {
+		return nil
+	}
+	pid := findListeningAgentPID(ctx, port)
+	if pid <= 0 || pid == os.Getpid() {
+		return fmt.Errorf("could not identify PID of running agent on port %d; stop it manually and retry", port)
+	}
+	_ = syscall.Kill(pid, syscall.SIGTERM)
+	u, _ := url.Parse(endpoint)
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		conn, err := net.DialTimeout("tcp", u.Host, 150*time.Millisecond)
+		if err != nil {
+			return nil
+		}
+		conn.Close()
+		time.Sleep(150 * time.Millisecond)
+	}
+	_ = syscall.Kill(pid, syscall.SIGKILL)
+	for range 10 {
+		conn, err := net.DialTimeout("tcp", u.Host, 150*time.Millisecond)
+		if err != nil {
+			return nil
+		}
+		conn.Close()
+		time.Sleep(100 * time.Millisecond)
+	}
+	return fmt.Errorf("timed out waiting for existing agent (pid %d) to release port %d", pid, port)
+}
+
+func findListeningAgentPID(ctx context.Context, port int) int {
+	if info, err := service.ReadRuntimeInfo(port); err == nil && info.PID > 0 && info.PID != os.Getpid() {
+		if syscall.Kill(info.PID, 0) == nil {
+			return info.PID
+		}
+	}
+	runCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+
+	// Linux: `ss -tlnp sport = :<port>`
+	if ssPath, err := exec.LookPath("ss"); err == nil {
+		if out, err := exec.CommandContext(runCtx, ssPath, "-tlnp", fmt.Sprintf("sport = :%d", port)).CombinedOutput(); err == nil {
+			if pid := parseSSAgentPID(string(out)); pid > 0 {
+				return pid
+			}
+		}
+	}
+	// macOS / Linux fallback: `lsof -nP -iTCP:<port> -sTCP:LISTEN -F pc`
+	if lsofPath, err := exec.LookPath("lsof"); err == nil {
+		if out, err := exec.CommandContext(runCtx, lsofPath, "-nP", fmt.Sprintf("-iTCP:%d", port), "-sTCP:LISTEN", "-F", "pc").CombinedOutput(); err == nil {
+			if pid := parseLsofAgentPID(string(out)); pid > 0 {
+				return pid
+			}
+		}
+	}
+	return 0
+}
+
+func parseSSAgentPID(out string) int {
+	for _, m := range ssPIDPattern.FindAllStringSubmatch(out, -1) {
+		name := strings.ToLower(m[1])
+		if strings.Contains(name, "stack") {
+			if pid, err := strconv.Atoi(m[2]); err == nil && pid > 0 {
+				return pid
+			}
+		}
+	}
+	return 0
+}
+
+func parseLsofAgentPID(out string) int {
+	var curPID int
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(line, "p") {
+			curPID, _ = strconv.Atoi(strings.TrimSpace(line[1:]))
+		} else if strings.HasPrefix(line, "c") && curPID > 0 {
+			name := strings.ToLower(strings.TrimSpace(line[1:]))
+			if strings.Contains(name, "stack") {
+				return curPID
+			}
+		}
+	}
+	return 0
 }
 
 func startDetachedGlobalAgent(

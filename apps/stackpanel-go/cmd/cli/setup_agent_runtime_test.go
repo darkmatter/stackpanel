@@ -88,3 +88,21 @@ func TestEnsureGlobalAgentServiceRejectsLegacySingleProjectAgentForOtherRepo(t *
 		t.Fatalf("expected legacy single-project error, got %v", err)
 	}
 }
+
+func TestParseListeningAgentPID(t *testing.T) {
+	ssOut := `LISTEN 0 4096 127.0.0.1:9876 0.0.0.0:* users:(("stack",pid=4041106,fd=8))`
+	if got := parseSSAgentPID(ssOut); got != 4041106 {
+		t.Fatalf("parseSSAgentPID = %d, want 4041106", got)
+	}
+	if got := parseSSAgentPID(`LISTEN 0 128 127.0.0.1:9876 0.0.0.0:* users:(("nginx",pid=123,fd=4))`); got != 0 {
+		t.Fatalf("parseSSAgentPID matched unrelated process: %d", got)
+	}
+
+	lsofOut := "p98765\ncstackpanel\n"
+	if got := parseLsofAgentPID(lsofOut); got != 98765 {
+		t.Fatalf("parseLsofAgentPID = %d, want 98765", got)
+	}
+	if got := parseLsofAgentPID("p98765\ncpython3\n"); got != 0 {
+		t.Fatalf("parseLsofAgentPID matched unrelated process: %d", got)
+	}
+}
