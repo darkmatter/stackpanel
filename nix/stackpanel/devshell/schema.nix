@@ -42,8 +42,8 @@ in
     {
       stackpanel.devshell.hooks.before = lib.mkBefore (
         lib.filter (s: s != "") [
-          envExports
-          pathExports
+          (if envExports == "" then "" else "# stackpanel-hook: export devshell env\n${envExports}")
+          (if pathExports == "" then "" else "# stackpanel-hook: configure devshell PATH\n${pathExports}")
         ]
       );
     };

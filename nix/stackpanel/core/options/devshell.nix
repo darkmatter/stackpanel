@@ -330,9 +330,26 @@ in
       type = types.bool;
       default = false;
       description = ''
-        If true, timing information will be printed during hook execution.
+        If true, trace logs with hook names, live progress, per-hook durations,
+        and a slowest-hooks summary are printed during shell hook execution.
+        Can also be toggled at runtime via STACKPANEL_TRACE=1 (enable),
+        STACKPANEL_TRACE=2 (include bash xtrace), or STACKPANEL_TRACE=0 (disable).
       '';
       example = true;
+    };
+    hookTimeout = lib.mkOption {
+      type = types.ints.unsigned;
+      default = 5;
+      description = ''
+        Default timeout in seconds for each shell hook (0 disables timeouts).
+        Hooks that exceed their timeout have their child processes terminated so
+        shell entry cannot hang indefinitely. Individual hooks can opt into a
+        different timeout via a `# stackpanel-timeout: <seconds>` (or
+        `# stackpanel-timeout: none`) directive, and the default can be
+        overridden at runtime with `STACKPANEL_HOOK_TIMEOUT=<seconds>` (or `0`
+        to disable all hook timeouts).
+      '';
+      example = 5;
     };
 
     # Internal: Serializable script definitions for CLI/TUI access

@@ -1028,6 +1028,7 @@ in
     # Run write-files on shell entry (after core setup which sets STACKPANEL_ROOT)
     stackpanel.devshell.hooks.main = [
       ''
+        # stackpanel-hook: write-files
         ${util.log.debug "files: invoking write-files on shell entry"}
         ${writerDrv}/bin/write-files
       ''

@@ -211,6 +211,7 @@ in
     # Run after profile and shellhook symlinks have been created.
     stackpanel.devshell.hooks.after = [
       ''
+        # stackpanel-hook: update nix GC roots
         ${util.log.debug "gc: updating GC roots (retain=${toString retain})"}
         ${gcUpdateScript}
       ''

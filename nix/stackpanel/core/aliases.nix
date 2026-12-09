@@ -46,7 +46,10 @@ in
   config = lib.mkIf (config.stackpanel.enable && cfg.enable) {
     # Add alias definitions to enterShell hooks for nix develop/devenv shell
     stackpanel.devshell.hooks.after = lib.mkAfter [
-      ''eval "$STACKPANEL_ALIAS_FUNC"''
+      ''
+        # stackpanel-hook: load shell aliases (after)
+        eval "$STACKPANEL_ALIAS_FUNC"
+      ''
     ];
 
     # Export function definition for direnv
@@ -55,7 +58,10 @@ in
 
     # Add to hooks.before to source the function early
     stackpanel.devshell.hooks.before = lib.mkAfter [
-      ''eval "$STACKPANEL_ALIAS_FUNC"''
+      ''
+        # stackpanel-hook: load shell aliases (before)
+        eval "$STACKPANEL_ALIAS_FUNC"
+      ''
     ];
   };
 }

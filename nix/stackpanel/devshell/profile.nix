@@ -150,6 +150,7 @@ in
     #      every command available in the devshell.
     stackpanel.devshell.hooks.after = [
       ''
+        # stackpanel-hook: symlink devshell profile
         if [[ -n "''${STACKPANEL_STATE_DIR:-}" ]]; then
           ${util.log.debug "profile: symlinking ${toString packageCount}-package profile to state dir"}
           ln -sfn "${profile}" "$STACKPANEL_STATE_DIR/profile"

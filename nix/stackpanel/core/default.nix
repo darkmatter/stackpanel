@@ -134,6 +134,7 @@ in
       ''
       ++ [
         ''
+          # stackpanel-hook: core paths & shell hash
           # syntax: bash
           set -euo pipefail
 
@@ -186,6 +187,7 @@ in
 
     stackpanel.devshell.hooks.after = lib.mkAfter [
       ''
+        # stackpanel-hook: core initialized & motd
         echo "stackpanel core initialized"
         # Prelude is the shell MOTD. `stack motd --json` remains for status.
         ${

@@ -12,6 +12,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/charmbracelet/lipgloss"
+	"github.com/muesli/termenv"
+
 	"github.com/darkmatter/stackpanel/stackpanel-go/internal/update"
 )
 
@@ -145,8 +148,39 @@ func TestUpdateNoticePrintsWhenUpdateExists(t *testing.T) {
 	if !strings.Contains(stderr.String(), "Stackpanel update available (2222222 → aaaaaaa)") {
 		t.Errorf("expected update notice on stderr, got %q", stderr.String())
 	}
+	if !strings.Contains(stderr.String(), "UPDATE") {
+		t.Errorf("expected UPDATE badge in notice box, got %q", stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "╭") || !strings.Contains(stderr.String(), "╰") {
+		t.Errorf("expected rounded border box around update notice, got %q", stderr.String())
+	}
 	if !strings.Contains(stderr.String(), "stack update") {
 		t.Errorf("expected hint to run stack update, got %q", stderr.String())
+	}
+}
+
+func TestRenderUpdateNoticeIncludesANSIStylingInColorMode(t *testing.T) {
+	var buf bytes.Buffer
+	renderer := lipgloss.NewRenderer(&buf)
+	renderer.SetColorProfile(termenv.TrueColor)
+
+	out := renderUpdateNotice(
+		renderer,
+		"Stackpanel update available (2222222 → aaaaaaa). Run `stack update` to update.",
+	)
+	if !strings.Contains(out, "\x1b[") {
+		t.Errorf("expected ANSI escape sequences in TrueColor mode, got %q", out)
+	}
+	if !strings.Contains(out, "UPDATE") || !strings.Contains(out, "stack update") {
+		t.Errorf("expected badge and command in rendered notice, got %q", out)
+	}
+
+	multi := renderUpdateNotice(
+		renderer,
+		"Stackpanel update available (2222222 → aaaaaaa) and 2 flake inputs can be updated (nixpkgs, prelude). Run `stack update` to update.",
+	)
+	if !strings.Contains(multi, "and 2 flake inputs can be updated (nixpkgs, prelude)") {
+		t.Errorf("expected flake input detail line in rendered notice, got %q", multi)
 	}
 }
 

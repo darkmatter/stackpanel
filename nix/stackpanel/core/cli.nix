@@ -211,6 +211,7 @@ in
     # Use mkBefore to ensure this runs early but after directory setup
     stackpanel.devshell.hooks.before = [
       ''
+        # stackpanel-hook: stack hook (validate & register project)
         # Warn if using STACKPANEL_CONFIG_OVERRIDE (prefer config.local.nix)
         if [[ -n "''${STACKPANEL_CONFIG_OVERRIDE:-}" ]]; then
           echo "⚠️  STACKPANEL_CONFIG_OVERRIDE is set - config.local.nix is preferred for local development" >&2
@@ -230,6 +231,7 @@ in
 
     stackpanel.devshell.hooks.after = [
       ''
+        # stackpanel-hook: stack preflight run & proxy port inventory
         ${stackpanel-cli}/bin/stack preflight run ${lib.optionalString cfg.cli.quiet "--quiet"} && (
           # Publish the applied port inventory at the agent's fixed discovery
           # path. It is intentionally separate from the private CLI config.
@@ -246,6 +248,7 @@ in
       ''
     ]
     ++ lib.optional (cfg.direnv.update-check or true) ''
+      # stackpanel-hook: stack update --check --notice
       if [[ -n "''${DIRENV_IN_ENVRC:-}" && -z "''${__STACKPANEL_UPDATE_NOTICED:-}" && "''${STACKPANEL_NO_UPDATE_CHECK:-}" != "1" ]]; then
         ${stackpanel-cli}/bin/stack update --check --notice --project-root "''${STACKPANEL_ROOT:-$PWD}" || true
         __STACKPANEL_UPDATE_NOTICED=1

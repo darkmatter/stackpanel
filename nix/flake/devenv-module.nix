@@ -64,6 +64,13 @@ let
   shell = import ./per-system/shell.nix {
     inherit lib eval;
     pkgs = stackpanelPkgs;
+    preludeThemes =
+      if inputs ? prelude && inputs.prelude ? lib && inputs.prelude.lib ? themes then
+        inputs.prelude.lib.themes
+      else if localInputs ? prelude && localInputs.prelude ? lib && localInputs.prelude.lib ? themes then
+        localInputs.prelude.lib.themes
+      else
+        { };
     extraPackages = registry.extraShellPackages {
       inherit
         config

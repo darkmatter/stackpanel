@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/charmbracelet/lipgloss"
 	"github.com/spf13/cobra"
 
 	"github.com/darkmatter/stackpanel/stackpanel-go/internal/output"
@@ -60,7 +61,7 @@ Examples:
 
 func init() {
 	updateCmd.Flags().BoolVar(&updateCheck, "check", false, "Check for available updates without applying them")
-	updateCmd.Flags().BoolVar(&updateNotice, "notice", false, "Print a compact one-line update notice for direnv/shell hooks (implies --check)")
+	updateCmd.Flags().BoolVar(&updateNotice, "notice", false, "Print a styled update notice banner for direnv/shell hooks (implies --check)")
 	updateCmd.Flags().BoolVar(&updateRefresh, "refresh", false, "Bypass cached update check results")
 	updateCmd.Flags().BoolVar(&updateFlakeOnly, "flake-only", false, "Only update flake inputs; skip upgrading the Stackpanel CLI")
 	updateCmd.Flags().BoolVar(&updateSelfOnly, "self-only", false, "Only update Stackpanel itself (flake input and/or nix profile)")
@@ -118,7 +119,7 @@ func runUpdateNotice(cmd *cobra.Command, args []string) error {
 	}
 
 	if notice := update.FormatNotice(res); notice != "" {
-		writeWarningLine(cmd.ErrOrStderr(), notice)
+		writeUpdateNotice(cmd.ErrOrStderr(), notice)
 	}
 	return nil
 }
@@ -325,4 +326,58 @@ func writeInfoLine(w io.Writer, msg string) {
 func writeWarningLine(w io.Writer, msg string) {
 	_, _ = output.Yellow.Fprint(w, "⚠ ")
 	_, _ = fmt.Fprintln(w, msg)
+}
+
+const updateNoticeActionSuffix = ". Run `stack update` to update."
+
+// writeUpdateNotice renders a prominent, rounded callout box for direnv and
+// shell hooks so available updates stand out clearly from surrounding output.
+func writeUpdateNotice(w io.Writer, notice string) {
+	_, _ = fmt.Fprint(w, renderUpdateNotice(lipgloss.NewRenderer(w), notice))
+}
+
+func renderUpdateNotice(renderer *lipgloss.Renderer, notice string) string {
+	summary := strings.TrimSpace(notice)
+	hasActionHint := strings.HasSuffix(summary, updateNoticeActionSuffix)
+	if hasActionHint {
+		summary = strings.TrimSuffix(summary, updateNoticeActionSuffix)
+	}
+
+	// Prelude/Particles "minted" palette tokens.
+	badge := renderer.NewStyle().
+		Bold(true).
+		Foreground(lipgloss.Color("#0c0c13")).
+		Background(lipgloss.Color("#f2cdcd")).
+		Padding(0, 1).
+		Render("UPDATE")
+
+	subtle := renderer.NewStyle().
+		Foreground(lipgloss.Color("#979db5"))
+
+	arrow := renderer.NewStyle().
+		Bold(true).
+		Foreground(lipgloss.Color("#f2c17d")).
+		Render("→")
+
+	command := renderer.NewStyle().
+		Bold(true).
+		Foreground(lipgloss.Color("#b7ce99")).
+		Render("stack update")
+
+	primary, extra, hasExtra := strings.Cut(summary, " and ")
+	lines := []string{badge + "  " + renderer.NewStyle().Bold(true).Foreground(lipgloss.Color("#f2cdcd")).Render(primary)}
+	if hasExtra {
+		lines = append(lines, subtle.Render("and "+extra))
+	}
+	if hasActionHint {
+		lines = append(lines, arrow+" "+subtle.Render("Run ")+command+subtle.Render(" to apply"))
+	}
+
+	box := renderer.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(lipgloss.Color("#cc99ff")).
+		Padding(0, 2).
+		Render(strings.Join(lines, "\n"))
+
+	return "\n" + box + "\n\n"
 }

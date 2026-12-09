@@ -89,6 +89,13 @@ in
             shell = import ./per-system/shell.nix {
               inherit pkgs lib eval;
               extraPackages = registry.extraShellPackages integrationCtx;
+              preludeThemes =
+                if inputs ? prelude && inputs.prelude ? lib && inputs.prelude.lib ? themes then
+                  inputs.prelude.lib.themes
+                else if localInputs ? prelude && localInputs.prelude ? lib && localInputs.prelude.lib ? themes then
+                  localInputs.prelude.lib.themes
+                else
+                  { };
             };
           in
           lib.mkMerge [
