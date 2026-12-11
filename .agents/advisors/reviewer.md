@@ -25,3 +25,4 @@
 
 ## 2026-12-07 commit proposal (setup agent credentials + service install)
 - 3-way split (credentials/models feature, service-install takeover fix, advisor log) sound; groupings match file coupling. Summaries past tense + capitalized again ("Added", "Replaced", "Logged"), 5th recurrence; AGENTS.md examples use lowercase imperative. Advised rewording.
+- 2026-12-11 studio/setup 428 fix: agent claims Go scoping tests pass but TestProcessComposePortAndCachesAreProjectScoped fails (PC_PORT_NUM theory disproven, no baseline). No live browser check of /studio/setup. Advised baseline via stash + browser repro.
