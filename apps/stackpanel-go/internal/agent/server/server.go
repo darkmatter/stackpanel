@@ -643,22 +643,17 @@ func (s *Server) scopedForRequest(projectID string) (*Server, error) {
 func (s *Server) writeProjectResolveError(w http.ResponseWriter, projectID string, err error) {
 	switch connect.CodeOf(err) {
 	case connect.CodeNotFound:
-		s.writeAPI(w, http.StatusNotFound, map[string]any{
-			"error":   "project_not_found",
-			"message": err.Error(),
-		})
+		s.writeAPIError(w, http.StatusNotFound, err.Error())
 	case connect.CodeFailedPrecondition:
 		if projectID == "" {
-			s.writeAPI(w, http.StatusPreconditionRequired, map[string]any{
-				"error":   "no_project",
-				"message": "No project is currently open. Use /api/project/open to select a project.",
-			})
+			s.writeAPIError(
+				w,
+				http.StatusPreconditionRequired,
+				"No project is currently open. Use /api/project/open to select a project.",
+			)
 			return
 		}
-		s.writeAPI(w, http.StatusPreconditionRequired, map[string]any{
-			"error":   "project_not_usable",
-			"message": err.Error(),
-		})
+		s.writeAPIError(w, http.StatusPreconditionRequired, err.Error())
 	default:
 		s.writeAPIError(w, http.StatusInternalServerError, err.Error())
 	}

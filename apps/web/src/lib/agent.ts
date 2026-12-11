@@ -633,6 +633,39 @@ export class AgentHttpClient {
     return headers;
   }
 
+  private async readJsonBody(res: Response): Promise<unknown> {
+    return res.json().catch(() => null);
+  }
+
+  private formatErrorMessage(res: Response, body: unknown): string {
+    if (body && typeof body === "object") {
+      if ("error" in body && typeof body.error === "string" && body.error) return body.error;
+      if ("message" in body && typeof body.message === "string" && body.message) return body.message;
+      if ("data" in body && body.data && typeof body.data === "object") {
+        if ("message" in body.data && typeof body.data.message === "string" && body.data.message) {
+          return body.data.message;
+        }
+        if ("error" in body.data && typeof body.data.error === "string" && body.data.error) {
+          return body.data.error;
+        }
+      }
+    }
+    return `Agent request failed: ${res.statusText || res.status}`;
+  }
+
+  private async parseApiResponse<T>(res: Response): Promise<T> {
+    if (res.status === 401) dispatchAuthError();
+    const body = await this.readJsonBody(res);
+    if (!res.ok) {
+      throw new Error(this.formatErrorMessage(res, body));
+    }
+    if (!body || typeof body !== "object" || ("success" in body && body.success === false)) {
+      throw new Error(this.formatErrorMessage(res, body));
+    }
+    const data = "data" in body ? body.data : undefined;
+    return data as T;
+  }
+
   /**
    * Generic GET request
    */
@@ -643,7 +676,8 @@ export class AgentHttpClient {
 
     if (!res.ok) {
       if (res.status === 401) dispatchAuthError();
-      throw new Error(`Agent request failed: ${res.statusText}`);
+      const body = await this.readJsonBody(res);
+      throw new Error(this.formatErrorMessage(res, body));
     }
 
     return res.json();
@@ -699,9 +733,9 @@ export class AgentHttpClient {
 
     if (!res.ok) {
       if (res.status === 401) dispatchAuthError();
-      throw new Error(`Agent request failed: ${res.statusText}`);
+      const body = await this.readJsonBody(res);
+      throw new Error(this.formatErrorMessage(res, body));
     }
-
     return res.json();
   }
 
@@ -716,9 +750,9 @@ export class AgentHttpClient {
 
     if (!res.ok) {
       if (res.status === 401) dispatchAuthError();
-      throw new Error(`Agent request failed: ${res.statusText}`);
+      const body = await this.readJsonBody(res);
+      throw new Error(this.formatErrorMessage(res, body));
     }
-
     return res.json();
   }
 
@@ -749,9 +783,7 @@ export class AgentHttpClient {
       headers: this.getHeaders(true),
       body: JSON.stringify(request),
     });
-    const data = await res.json();
-    if (!data.success) throw new Error(data.error);
-    return data.data;
+    return this.parseApiResponse<ExecResult>(res);
   }
 
   async nixEval<T = unknown>(expression: string): Promise<T> {
@@ -760,9 +792,7 @@ export class AgentHttpClient {
       headers: this.getHeaders(true),
       body: JSON.stringify({ expression }),
     });
-    const data = await res.json();
-    if (!data.success) throw new Error(data.error);
-    return data.data;
+    return this.parseApiResponse<T>(res);
   }
 
   async nixGenerate(): Promise<GenerateResult> {
@@ -770,18 +800,14 @@ export class AgentHttpClient {
       method: "POST",
       headers: this.getHeaders(false),
     });
-    const data = await res.json();
-    if (!data.success) throw new Error(data.error);
-    return data.data;
+    return this.parseApiResponse<GenerateResult>(res);
   }
 
   async readFile(path: string): Promise<FileContent> {
     const res = await this.request(`${this.baseUrl}/api/files?path=${encodeURIComponent(path)}`, {
       headers: this.getHeaders(false),
     });
-    const data = await res.json();
-    if (!data.success) throw new Error(data.error);
-    return data.data;
+    return this.parseApiResponse<FileContent>(res);
   }
 
   async writeFile(path: string, content: string): Promise<void> {
@@ -790,8 +816,7 @@ export class AgentHttpClient {
       headers: this.getHeaders(true),
       body: JSON.stringify({ path, content }),
     });
-    const data = await res.json();
-    if (!data.success) throw new Error(data.error);
+    await this.parseApiResponse<unknown>(res);
   }
 
   async setSecret(request: SetSecretRequest): Promise<SetSecretResult> {
@@ -800,9 +825,7 @@ export class AgentHttpClient {
       headers: this.getHeaders(true),
       body: JSON.stringify(request),
     });
-    const data = await res.json();
-    if (!data.success) throw new Error(data.error);
-    return data.data;
+    return this.parseApiResponse<SetSecretResult>(res);
   }
 
   /**
@@ -815,9 +838,7 @@ export class AgentHttpClient {
       headers: this.getHeaders(true),
       body: JSON.stringify(request),
     });
-    const data = await res.json();
-    if (!data.success) throw new Error(data.error);
-    return data.data;
+    return this.parseApiResponse<AgenixSecretResponse>(res);
   }
 
   /**
@@ -830,9 +851,7 @@ export class AgentHttpClient {
       headers: this.getHeaders(true),
       body: JSON.stringify(request),
     });
-    const data = await res.json();
-    if (!data.success) throw new Error(data.error);
-    return data.data;
+    return this.parseApiResponse<AgenixDecryptResponse>(res);
   }
 
   /**
@@ -846,9 +865,7 @@ export class AgentHttpClient {
         headers: this.getHeaders(false),
       },
     );
-    const data = await res.json();
-    if (!data.success) throw new Error(data.error);
-    return data.data;
+    return this.parseApiResponse<{ deleted: boolean; id: string }>(res);
   }
 
   /**
@@ -865,9 +882,7 @@ export class AgentHttpClient {
     const res = await this.request(`${this.baseUrl}/api/secrets/list`, {
       headers: this.getHeaders(false),
     });
-    const data = await res.json();
-    if (!data.success) throw new Error(data.error);
-    return data.data;
+    return this.parseApiResponse(res);
   }
 
   // ---------------------------------------------------------------------------
@@ -883,9 +898,7 @@ export class AgentHttpClient {
       `${this.baseUrl}/api/sops/read?environment=${encodeURIComponent(environment)}`,
       { headers: this.getHeaders(false) },
     );
-    const data = await res.json();
-    if (!data.success) throw new Error(data.error);
-    return data.data;
+    return this.parseApiResponse<SopsSecretsReadResponse>(res);
   }
 
   /**
@@ -901,9 +914,7 @@ export class AgentHttpClient {
       headers: this.getHeaders(true),
       body: JSON.stringify(request),
     });
-    const data = await res.json();
-    if (!data.success) throw new Error(data.error);
-    return data.data;
+    return this.parseApiResponse<{ path: string; environment: string; key: string }>(res);
   }
 
   /**
@@ -917,8 +928,7 @@ export class AgentHttpClient {
         headers: this.getHeaders(false),
       },
     );
-    const data = await res.json();
-    if (!data.success) throw new Error(data.error);
+    await this.parseApiResponse<unknown>(res);
   }
 
   /**
@@ -928,9 +938,7 @@ export class AgentHttpClient {
     const res = await this.request(`${this.baseUrl}/api/sops/list`, {
       headers: this.getHeaders(false),
     });
-    const data = await res.json();
-    if (!data.success) throw new Error(data.error);
-    return data.data;
+    return this.parseApiResponse<SopsSecretsListResponse>(res);
   }
 
   /**
@@ -940,19 +948,17 @@ export class AgentHttpClient {
     const res = await this.request(`${this.baseUrl}/api/secrets/identity`, {
       headers: this.getHeaders(false),
     });
-    const data = await res.json();
-    if (!data.success) throw new Error(data.error);
-    return data.data ?? { type: "", value: "", keyPath: "" };
+    const data = await this.parseApiResponse<AgeIdentityResponse | null | undefined>(res);
+    return data ?? { type: "", value: "", keyPath: "" };
   }
 
   async getSopsAgeKeysStatus(): Promise<SopsAgeKeysStatusResponse> {
     const res = await this.request(`${this.baseUrl}/api/secrets/sops-age-keys/status`, {
       headers: this.getHeaders(false),
     });
-    const data = await res.json();
-    if (!data.success) throw new Error(data.error);
+    const data = await this.parseApiResponse<SopsAgeKeysStatusResponse | null | undefined>(res);
     return (
-      data.data ?? {
+      data ?? {
         available: false,
         keyCount: 0,
         publicKeys: [],
@@ -982,9 +988,7 @@ export class AgentHttpClient {
       headers: this.getHeaders(true),
       body: JSON.stringify(source),
     });
-    const data = await res.json();
-    if (!data.success) throw new Error(data.error);
-    return data.data;
+    return this.parseApiResponse<SopsAgeKeysStatusResponse>(res);
   }
 
   /**
@@ -998,9 +1002,7 @@ export class AgentHttpClient {
       headers: this.getHeaders(true),
       body: JSON.stringify({ value }),
     });
-    const data = await res.json();
-    if (!data.success) throw new Error(data.error);
-    return data.data;
+    return this.parseApiResponse<AgeIdentityResponse>(res);
   }
 
   /**
@@ -1010,9 +1012,8 @@ export class AgentHttpClient {
     const res = await this.request(`${this.baseUrl}/api/secrets/kms`, {
       headers: this.getHeaders(false),
     });
-    const data = await res.json();
-    if (!data.success) throw new Error(data.error);
-    return data.data ?? { enable: false, keyArn: "", awsProfile: "", source: "" };
+    const data = await this.parseApiResponse<KMSConfigResponse | null | undefined>(res);
+    return data ?? { enable: false, keyArn: "", awsProfile: "", source: "" };
   }
 
   /**
@@ -1024,9 +1025,7 @@ export class AgentHttpClient {
       headers: this.getHeaders(true),
       body: JSON.stringify(config),
     });
-    const data = await res.json();
-    if (!data.success) throw new Error(data.error);
-    return data.data;
+    return this.parseApiResponse<KMSConfigResponse>(res);
   }
 
   // ==========================================================================
@@ -1043,8 +1042,19 @@ export class AgentHttpClient {
     const res = await this.request(`${this.baseUrl}/api/secrets/backend`, {
       headers: this.getHeaders(false),
     });
-    const data = await res.json();
-    return data ?? { backend: "vals" };
+    if (res.status === 401) dispatchAuthError();
+    const body = await this.readJsonBody(res);
+    if (!res.ok) {
+      throw new Error(this.formatErrorMessage(res, body));
+    }
+    const record = body && typeof body === "object" ? (body as Record<string, unknown>) : null;
+    if (record && record.success === false) {
+      throw new Error(this.formatErrorMessage(res, body));
+    }
+    const payload = record && "data" in record ? record.data : record;
+    return (payload as { backend: "vals" | "chamber"; chamber?: { servicePrefix: string } }) ?? {
+      backend: "vals",
+    };
   }
 
   // Project management methods
@@ -1065,9 +1075,7 @@ export class AgentHttpClient {
         headers: this.getHeaders(false),
       },
     );
-    const data = await res.json();
-    if (!data.success) throw new Error(data.error);
-    return data.data;
+    return this.parseApiResponse<InstalledPackagesResponse>(res);
   }
 
   /**
@@ -1093,9 +1101,7 @@ export class AgentHttpClient {
     const res = await this.request(`${this.baseUrl}/api/nixpkgs/search?${params.toString()}`, {
       headers: this.getHeaders(false),
     });
-    const data = await res.json();
-    if (!data.success) throw new Error(data.error);
-    return data.data;
+    return this.parseApiResponse(res);
   }
 
   async listProjects(): Promise<{
@@ -1105,10 +1111,18 @@ export class AgentHttpClient {
     const res = await this.request(`${this.baseUrl}/api/project/list`, {
       headers: this.getHeaders(false),
     });
-    const data = await res.json();
+    if (res.status === 401) dispatchAuthError();
+    const data = (await this.readJsonBody(res)) as {
+      data?: { projects?: Project[]; default_path?: string };
+      projects?: Project[];
+      default_path?: string;
+    } | null;
+    if (!res.ok) {
+      throw new Error(this.formatErrorMessage(res, data));
+    }
     return {
-      projects: data.data?.projects ?? data.projects ?? [],
-      default_path: data.data?.default_path ?? data.default_path,
+      projects: data?.data?.projects ?? data?.projects ?? [],
+      default_path: data?.data?.default_path ?? data?.default_path,
     };
   }
 
@@ -1141,8 +1155,7 @@ export class AgentHttpClient {
       method: "POST",
       headers: this.getHeaders(false),
     });
-    const data = await res.json();
-    if (!data.success) throw new Error(data.error);
+    await this.parseApiResponse<unknown>(res);
   }
 
   async validateProject(path: string): Promise<ProjectValidateResponse> {
@@ -1162,8 +1175,7 @@ export class AgentHttpClient {
         headers: this.getHeaders(false),
       },
     );
-    const data = await res.json();
-    if (!data.success) throw new Error(data.error);
+    await this.parseApiResponse<unknown>(res);
   }
 
   // Turbo monorepo methods
@@ -1236,9 +1248,7 @@ export class AgentHttpClient {
     const res = await this.request(`${this.baseUrl}/api/sst/config`, {
       headers: this.getHeaders(false),
     });
-    const data = await res.json();
-    if (!data.success) throw new Error(data.error);
-    return data.data;
+    return this.parseApiResponse<SSTConfig | null>(res);
   }
 
   /**
@@ -1248,9 +1258,7 @@ export class AgentHttpClient {
     const res = await this.request(`${this.baseUrl}/api/sst/status`, {
       headers: this.getHeaders(false),
     });
-    const data = await res.json();
-    if (!data.success) throw new Error(data.error);
-    return data.data;
+    return this.parseApiResponse<SSTStatus | null>(res);
   }
 
   /**
@@ -1260,9 +1268,8 @@ export class AgentHttpClient {
     const res = await this.request(`${this.baseUrl}/api/sst/outputs`, {
       headers: this.getHeaders(false),
     });
-    const data = await res.json();
-    if (!data.success) throw new Error(data.error);
-    return data.data ?? {};
+    const data = await this.parseApiResponse<Record<string, unknown> | null | undefined>(res);
+    return data ?? {};
   }
 
   /**
@@ -1272,9 +1279,8 @@ export class AgentHttpClient {
     const res = await this.request(`${this.baseUrl}/api/sst/resources`, {
       headers: this.getHeaders(false),
     });
-    const data = await res.json();
-    if (!data.success) throw new Error(data.error);
-    return data.data ?? [];
+    const data = await this.parseApiResponse<SSTResource[] | null | undefined>(res);
+    return data ?? [];
   }
 
   /**
@@ -1286,9 +1292,7 @@ export class AgentHttpClient {
       headers: this.getHeaders(true),
       body: JSON.stringify({ stage }),
     });
-    const data = await res.json();
-    if (!data.success) throw new Error(data.error);
-    return data.data;
+    return this.parseApiResponse<SSTDeployResponse>(res);
   }
 
   /**
@@ -1302,9 +1306,7 @@ export class AgentHttpClient {
       headers: this.getHeaders(true),
       body: JSON.stringify({ stage }),
     });
-    const data = await res.json();
-    if (!data.success) throw new Error(data.error);
-    return data.data;
+    return this.parseApiResponse<{ success: boolean; output: string; error?: string }>(res);
   }
 
   // Process-compose methods
@@ -1317,9 +1319,8 @@ export class AgentHttpClient {
     const res = await this.request(`${this.baseUrl}/api/process-compose/processes`, {
       headers: this.getHeaders(false),
     });
-    const data = await res.json();
-    if (!data.success) throw new Error(data.error);
-    return data.data ?? { available: false, running: false, processes: [] };
+    const data = await this.parseApiResponse<ProcessComposeStatusResponse | null | undefined>(res);
+    return data ?? { available: false, running: false, processes: [] };
   }
 
   /**
@@ -1330,9 +1331,8 @@ export class AgentHttpClient {
     const res = await this.request(`${this.baseUrl}/api/process-compose/project/state`, {
       headers: this.getHeaders(false),
     });
-    const data = await res.json();
-    if (!data.success) throw new Error(data.error);
-    return data.data ?? { available: false };
+    const data = await this.parseApiResponse<ProcessComposeProjectState | null | undefined>(res);
+    return data ?? { available: false };
   }
 
   /**
@@ -1343,9 +1343,14 @@ export class AgentHttpClient {
       `${this.baseUrl}/api/process-compose/process/info/${encodeURIComponent(name)}`,
       { headers: this.getHeaders(false) },
     );
-    const data = await res.json();
-    if (!data.success) return null;
-    return data.data;
+    if (res.status === 401) dispatchAuthError();
+    if (!res.ok) return null;
+    const data = (await this.readJsonBody(res)) as {
+      success?: boolean;
+      data?: Record<string, unknown> | null;
+    } | null;
+    if (!data?.success) return null;
+    return data.data ?? null;
   }
 
   /**
@@ -1356,9 +1361,14 @@ export class AgentHttpClient {
       `${this.baseUrl}/api/process-compose/process/ports/${encodeURIComponent(name)}`,
       { headers: this.getHeaders(false) },
     );
-    const data = await res.json();
-    if (!data.success) return null;
-    return data.data;
+    if (res.status === 401) dispatchAuthError();
+    if (!res.ok) return null;
+    const data = (await this.readJsonBody(res)) as {
+      success?: boolean;
+      data?: ProcessPorts | null;
+    } | null;
+    if (!data?.success) return null;
+    return data.data ?? null;
   }
 
   /**
@@ -1372,9 +1382,8 @@ export class AgentHttpClient {
       `${this.baseUrl}/api/process-compose/process/logs/${encodeURIComponent(name)}?offset=${offset}&limit=${limit}`,
       { headers: this.getHeaders(false) },
     );
-    const data = await res.json();
-    if (!data.success) throw new Error(data.error);
-    return data.data ?? { logs: [] };
+    const data = await this.parseApiResponse<ProcessLogs | null | undefined>(res);
+    return data ?? { logs: [] };
   }
 
   /**
@@ -1390,7 +1399,10 @@ export class AgentHttpClient {
         headers: this.getHeaders(false),
       },
     );
-    return res.json();
+    if (res.status === 401) dispatchAuthError();
+    const body = await this.readJsonBody(res);
+    if (!res.ok) return { success: false, error: this.formatErrorMessage(res, body) };
+    return (body as { success: boolean; message?: string; error?: string }) ?? { success: false };
   }
 
   /**
@@ -1404,7 +1416,10 @@ export class AgentHttpClient {
         headers: this.getHeaders(false),
       },
     );
-    return res.json();
+    if (res.status === 401) dispatchAuthError();
+    const body = await this.readJsonBody(res);
+    if (!res.ok) return { success: false, error: this.formatErrorMessage(res, body) };
+    return (body as { success: boolean; message?: string; error?: string }) ?? { success: false };
   }
 
   /**
@@ -1420,7 +1435,10 @@ export class AgentHttpClient {
         headers: this.getHeaders(false),
       },
     );
-    return res.json();
+    if (res.status === 401) dispatchAuthError();
+    const body = await this.readJsonBody(res);
+    if (!res.ok) return { success: false, error: this.formatErrorMessage(res, body) };
+    return (body as { success: boolean; message?: string; error?: string }) ?? { success: false };
   }
 
   /**
@@ -1454,9 +1472,7 @@ export class AgentHttpClient {
       headers: this.getHeaders(true),
       body: JSON.stringify(request),
     });
-    const data = await res.json();
-    if (!data.success) throw new Error(data.error);
-    return data.data;
+    return this.parseApiResponse<GroupSecretWriteResponse>(res);
   }
 
   /**
@@ -1468,9 +1484,7 @@ export class AgentHttpClient {
       headers: this.getHeaders(true),
       body: JSON.stringify(request),
     });
-    const data = await res.json();
-    if (!data.success) throw new Error(data.error);
-    return data.data;
+    return this.parseApiResponse<GroupSecretReadResponse>(res);
   }
 
   /**
@@ -1487,9 +1501,7 @@ export class AgentHttpClient {
         headers: this.getHeaders(false),
       },
     );
-    const data = await res.json();
-    if (!data.success) throw new Error(data.error);
-    return data.data;
+    return this.parseApiResponse<{ key: string; group: string; deleted: boolean }>(res);
   }
 
   /**
@@ -1503,9 +1515,7 @@ export class AgentHttpClient {
     const res = await this.request(url, {
       headers: this.getHeaders(false),
     });
-    const data = await res.json();
-    if (!data.success) throw new Error(data.error);
-    return data.data;
+    return this.parseApiResponse<GroupSecretListResponse | AllGroupsListResponse>(res);
   }
 
   // ===========================================================================
@@ -1517,9 +1527,7 @@ export class AgentHttpClient {
     const res = await this.request(`${this.baseUrl}/api/secrets/recipients`, {
       headers: this.getHeaders(false),
     });
-    const data = await res.json();
-    if (!data.success) throw new Error(data.error);
-    return data.data;
+    return this.parseApiResponse<RecipientListResponse>(res);
   }
 
   /** Add a new recipient (AGE or SSH public key) */
@@ -1529,9 +1537,7 @@ export class AgentHttpClient {
       headers: this.getHeaders(true),
       body: JSON.stringify(request),
     });
-    const data = await res.json();
-    if (!data.success) throw new Error(data.error);
-    return data.data;
+    return this.parseApiResponse<Recipient>(res);
   }
 
   /** Remove a recipient */
@@ -1543,9 +1549,7 @@ export class AgentHttpClient {
         headers: this.getHeaders(false),
       },
     );
-    const data = await res.json();
-    if (!data.success) throw new Error(data.error);
-    return data.data;
+    return this.parseApiResponse<{ deleted: boolean }>(res);
   }
 
   /** Check the status of the GitHub Actions rekey workflow */
@@ -1553,9 +1557,7 @@ export class AgentHttpClient {
     const res = await this.request(`${this.baseUrl}/api/secrets/rekey-workflow`, {
       headers: this.getHeaders(false),
     });
-    const data = await res.json();
-    if (!data.success) throw new Error(data.error);
-    return data.data;
+    return this.parseApiResponse<RekeyWorkflowStatus>(res);
   }
 
   /** Verify secrets encrypt/decrypt round-trip for a group */
@@ -1565,8 +1567,6 @@ export class AgentHttpClient {
       headers: this.getHeaders(true),
       body: JSON.stringify({ group }),
     });
-    const data = await res.json();
-    if (!data.success) throw new Error(data.error);
-    return data.data;
+    return this.parseApiResponse<SecretsVerifyResponse>(res);
   }
 }

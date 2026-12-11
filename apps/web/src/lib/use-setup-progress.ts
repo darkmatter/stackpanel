@@ -59,7 +59,7 @@ interface SSTData {
 // =============================================================================
 
 export function useSetupProgress(): SetupProgress | null {
-	const { token, isConnected } = useAgentContext();
+	const { token, isConnected, selectedProjectId } = useAgentContext();
 	const agentClient = useAgentClient();
 	const [progress, setProgress] = useState<SetupProgress | null>(null);
 
@@ -79,7 +79,7 @@ export function useSetupProgress(): SetupProgress | null {
 		let sopsKeysReady = false;
 		let sopsKeysMatchRecipients = false;
 
-		if (token) {
+		if (token && selectedProjectId) {
 			try {
 				const client = agentClient;
 
@@ -99,7 +99,7 @@ export function useSetupProgress(): SetupProgress | null {
 				// Check recipients
 				try {
 					const recipientsResp = await client.listRecipients();
-					hasRecipients = recipientsResp.recipients.length > 0;
+					hasRecipients = (recipientsResp?.recipients?.length ?? 0) > 0;
 				} catch {
 					// Ignore
 				}
@@ -216,7 +216,7 @@ export function useSetupProgress(): SetupProgress | null {
 			requiredTotal: requiredSteps.length,
 			isComplete: requiredComplete === requiredSteps.length,
 		});
-	}, [token, isConnected, sstData, agentClient, isChamber]);
+	}, [token, isConnected, selectedProjectId, sstData, agentClient, isChamber]);
 
 	useEffect(() => {
 		loadProgress();

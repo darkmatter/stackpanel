@@ -10,7 +10,7 @@ import {
 import { Button } from "@ui/button";
 import { useSetupContext } from "../setup-context";
 import { StepCard } from "../step-card";
-import { useAgentClient } from "@/lib/agent-provider";
+import { useAgentClient, useAgentContext } from "@/lib/agent-provider";
 import { useNixConfigQuery } from "@/lib/use-agent";
 
 interface VerifyResult {
@@ -21,6 +21,7 @@ interface VerifyResult {
 
 export function VerifyConfigStep() {
   const { isConnected, isChamber, expandedStep, setExpandedStep, goToStep, configVerified, setConfigVerified } = useSetupContext();
+  const { selectedProjectId } = useAgentContext();
   const agentClient = useAgentClient();
   const { data: nixConfig } = useNixConfigQuery();
   const [sopsExists, setSopsExists] = useState<boolean | null>(null);
@@ -40,7 +41,7 @@ export function VerifyConfigStep() {
   );
 
   const checkSopsConfig = useCallback(async () => {
-    if (!agentClient || !isConnected) return;
+    if (!agentClient || !isConnected || !selectedProjectId) return;
     setCheckingSops(true);
     try {
       const res = await agentClient.readFile(
@@ -52,10 +53,10 @@ export function VerifyConfigStep() {
     } finally {
       setCheckingSops(false);
     }
-  }, [agentClient, isConnected]);
+  }, [agentClient, isConnected, selectedProjectId]);
 
   const runVerification = useCallback(async () => {
-    if (!agentClient || !isConnected || groups.length === 0) return;
+    if (!agentClient || !isConnected || !selectedProjectId || groups.length === 0) return;
     setConfigVerified(false);
     setIsVerifying(true);
     const results: VerifyResult[] = groups.map((g) => ({
@@ -83,7 +84,7 @@ export function VerifyConfigStep() {
     }
     setConfigVerified(results.every((result) => result.status === "pass"));
     setIsVerifying(false);
-  }, [agentClient, isConnected, groups, setConfigVerified]);
+  }, [agentClient, isConnected, selectedProjectId, groups, setConfigVerified]);
 
   useEffect(() => {
     checkSopsConfig();
@@ -157,7 +158,7 @@ export function VerifyConfigStep() {
               variant="outline"
               size="sm"
               onClick={runVerification}
-              disabled={isVerifying || !isConnected}
+              disabled={isVerifying || !isConnected || !selectedProjectId}
             >
               {isVerifying ? (
                 <Loader2 className="h-3 w-3 animate-spin mr-1" />

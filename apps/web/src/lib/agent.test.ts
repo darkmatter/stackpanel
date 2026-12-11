@@ -63,6 +63,62 @@ describe("Agent REST credential boundary", () => {
   });
 });
 
+describe("AgentHttpClient error status handling", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("rejects HTTP 428 responses even when an older agent sets success: true", async () => {
+    const claims = btoa(
+      JSON.stringify({ agent_id: "paired", exp: Date.now() / 1000 + 60 }),
+    ).replace(/=+$/, "");
+    const token = `header.${claims}.signature`;
+    const noProjectMessage =
+      "No project is currently open. Use /api/project/open to select a project.";
+    vi.stubGlobal("fetch", async (url: string) => {
+      if (new URL(url).pathname === "/health") {
+        return Response.json({ status: "ok", agent_id: "paired" });
+      }
+      return Response.json(
+        {
+          success: true,
+          data: {
+            error: "no_project",
+            message: noProjectMessage,
+          },
+        },
+        { status: 428 },
+      );
+    });
+
+    const client = new AgentHttpClient({ token, projectId: "proj-1" });
+    await expect(client.listRecipients()).rejects.toThrow(noProjectMessage);
+    await expect(client.getSopsAgeKeysStatus()).rejects.toThrow(noProjectMessage);
+    await expect(client.getKMSConfig()).rejects.toThrow(noProjectMessage);
+    await expect(client.readFile(".stack/secrets/.sops.yaml")).rejects.toThrow(noProjectMessage);
+  });
+
+  it("rejects HTTP 428 responses with success: false error envelopes", async () => {
+    const claims = btoa(
+      JSON.stringify({ agent_id: "paired", exp: Date.now() / 1000 + 60 }),
+    ).replace(/=+$/, "");
+    const token = `header.${claims}.signature`;
+    vi.stubGlobal("fetch", async (url: string) => {
+      if (new URL(url).pathname === "/health") {
+        return Response.json({ status: "ok", agent_id: "paired" });
+      }
+      return Response.json(
+        {
+          success: false,
+          error: "No project is currently open.",
+        },
+        { status: 428 },
+      );
+    });
+
+    const client = new AgentHttpClient({ token, projectId: "proj-1" });
+    await expect(client.listRecipients()).rejects.toThrow("No project is currently open.");
+  });
+});
+
 describe("Agent client utilities", () => {
   describe("TurboPackageGraphResult parsing", () => {
     it("should correctly structure package graph query results with tasks", () => {

@@ -163,6 +163,11 @@ function useProjectScope() {
   return [host, port, selectedProjectId ?? projectRoot] as const;
 }
 
+function useHasSelectedProject() {
+  const { isConnected, selectedProjectId } = useAgentContext();
+  return isConnected && Boolean(selectedProjectId?.trim());
+}
+
 // =============================================================================
 // Project
 // =============================================================================
@@ -191,6 +196,7 @@ export function useProject() {
 
 export function useSopsAgeKeysStatus() {
   const client = useAgentClient();
+  const hasProject = useHasSelectedProject();
   const scope = useProjectScope();
 
   return useQuery({
@@ -199,7 +205,7 @@ export function useSopsAgeKeysStatus() {
       if (!client) throw new Error("Not connected to agent");
       return client.getSopsAgeKeysStatus();
     },
-    enabled: !!client,
+    enabled: hasProject,
   });
 }
 
@@ -232,6 +238,7 @@ export function useApps() {
  */
 export function useAppVariableLinks() {
   const client = useAgentClient();
+  const hasProject = useHasSelectedProject();
   const scope = useProjectScope();
 
   return useQuery({
@@ -239,6 +246,7 @@ export function useAppVariableLinks() {
     queryFn: async (): Promise<AppVariableLinks> => {
       return client.getAppVariableLinks();
     },
+    enabled: hasProject,
   });
 }
 
@@ -381,7 +389,7 @@ export function useProcesses() {
  */
 export function useProcessComposeProjectState() {
   const client = useAgentClient();
-  const { isConnected } = useAgentContext();
+  const hasProject = useHasSelectedProject();
   const scope = useProjectScope();
 
   return useQuery({
@@ -389,7 +397,7 @@ export function useProcessComposeProjectState() {
     queryFn: async () => {
       return client.getProcessComposeProjectState();
     },
-    enabled: isConnected,
+    enabled: hasProject,
     refetchInterval: 5000,
   });
 }
@@ -402,7 +410,7 @@ export function useProcessLogs(
   options?: { offset?: number; limit?: number; enabled?: boolean },
 ) {
   const client = useAgentClient();
-  const { isConnected } = useAgentContext();
+  const hasProject = useHasSelectedProject();
   const scope = useProjectScope();
   const { offset = 0, limit = 100, enabled = true } = options ?? {};
 
@@ -411,7 +419,7 @@ export function useProcessLogs(
     queryFn: async () => {
       return client.getProcessLogs(name, offset, limit);
     },
-    enabled: isConnected && enabled && !!name,
+    enabled: hasProject && enabled && !!name,
     refetchInterval: 2000, // Refresh logs every 2 seconds
   });
 }
@@ -421,7 +429,7 @@ export function useProcessLogs(
  */
 export function useProcessPorts(name: string, options?: { enabled?: boolean }) {
   const client = useAgentClient();
-  const { isConnected } = useAgentContext();
+  const hasProject = useHasSelectedProject();
   const scope = useProjectScope();
 
   return useQuery({
@@ -429,7 +437,7 @@ export function useProcessPorts(name: string, options?: { enabled?: boolean }) {
     queryFn: async () => {
       return client.getProcessPorts(name);
     },
-    enabled: isConnected && (options?.enabled ?? true) && !!name,
+    enabled: hasProject && (options?.enabled ?? true) && !!name,
   });
 }
 
@@ -545,7 +553,7 @@ export interface VariablesBackendResponse {
  */
 export function useVariablesBackend() {
   const client = useAgentClient();
-  const { isConnected } = useAgentContext();
+  const hasProject = useHasSelectedProject();
   const scope = useProjectScope();
 
   return useQuery({
@@ -553,7 +561,7 @@ export function useVariablesBackend() {
     queryFn: async (): Promise<VariablesBackendResponse> => {
       return client.getVariablesBackend();
     },
-    enabled: isConnected,
+    enabled: hasProject,
     staleTime: 60_000, // backend doesn't change at runtime
   });
 }
@@ -575,7 +583,7 @@ export function useIsChamberBackend(): boolean {
  */
 export function useRecipients() {
   const client = useAgentClient();
-  const { isConnected } = useAgentContext();
+  const hasProject = useHasSelectedProject();
   const scope = useProjectScope();
 
   return useQuery<RecipientListResponse>({
@@ -584,7 +592,7 @@ export function useRecipients() {
       if (!client) throw new Error("No agent client");
       return client.listRecipients();
     },
-    enabled: isConnected,
+    enabled: hasProject,
     staleTime: 30_000,
   });
 }
@@ -649,7 +657,7 @@ export function useRemoveRecipient() {
  */
 export function useRekeyWorkflowStatus() {
   const client = useAgentClient();
-  const { isConnected } = useAgentContext();
+  const hasProject = useHasSelectedProject();
   const scope = useProjectScope();
 
   return useQuery<RekeyWorkflowStatus>({
@@ -658,7 +666,7 @@ export function useRekeyWorkflowStatus() {
       if (!client) throw new Error("No agent client");
       return client.getRekeyWorkflowStatus();
     },
-    enabled: isConnected,
+    enabled: hasProject,
     staleTime: 60_000,
   });
 }
@@ -726,9 +734,11 @@ export function useNixData<T>(
 ) {
   const { initialData, autoRefetch = true } = options;
   const client = useAgentClient();
+  const hasProject = useHasSelectedProject();
+  const scope = useProjectScope();
   const queryClient = useQueryClient();
 
-  const queryKey = [...agentQueryKeys.all, "entity", entity];
+  const queryKey = [...agentQueryKeys.all, "entity", entity, ...scope];
 
   const query = useQuery({
     queryKey,
@@ -744,10 +754,10 @@ export function useNixData<T>(
       }
       return kebabToSnake(response.data.data) as T;
     },
+    enabled: hasProject,
     initialData,
     refetchOnWindowFocus: autoRefetch,
   });
-
   const mutation = useMutation({
     mutationFn: async (data: T) => {
       await client.post("/api/nix/data", {
@@ -783,20 +793,22 @@ export function useNixMapData<V>(
 ) {
   const { initialData, autoRefetch = true } = options;
   const client = useAgentClient();
+  const hasProject = useHasSelectedProject();
+  const scope = useProjectScope();
   const queryClient = useQueryClient();
   const mapClient = useMemo(() => client.mapEntity<V>(entity), [client, entity]);
 
-  const queryKey = [...agentQueryKeys.all, "mapEntity", entity];
+  const queryKey = [...agentQueryKeys.all, "mapEntity", entity, ...scope];
 
   const query = useQuery({
     queryKey,
     queryFn: async () => {
       return mapClient.all();
     },
+    enabled: hasProject,
     initialData,
     refetchOnWindowFocus: autoRefetch,
   });
-
   const setMutation = useMutation({
     mutationFn: async ({ key, value }: { key: string; value: V }) => {
       await mapClient.set(key, value);
@@ -839,18 +851,20 @@ export function useNixEntityData<T>(
 ) {
   const { initialData, autoRefetch = true } = options;
   const client = useAgentClient();
+  const hasProject = useHasSelectedProject();
+  const scope = useProjectScope();
   const queryClient = useQueryClient();
   const entityClient = useMemo(() => client.entity<T>(entity), [client, entity]);
 
-  const queryKey = [...agentQueryKeys.all, "entity", entity];
+  const queryKey = [...agentQueryKeys.all, "entity", entity, ...scope];
 
   const query = useQuery({
     queryKey,
     queryFn: async () => entityClient.get(),
+    enabled: hasProject,
     initialData,
     refetchOnWindowFocus: autoRefetch,
   });
-
   const setMutation = useMutation({
     mutationFn: async (data: T) => entityClient.set(data),
     onSuccess: () => {
@@ -896,15 +910,17 @@ export interface TurboPackage {
  */
 export function useTurboPackages() {
   const client = useAgentClient();
+  const hasProject = useHasSelectedProject();
+  const scope = useProjectScope();
 
   const query = useQuery({
-    queryKey: [...agentQueryKeys.all, "turboPackages"],
+    queryKey: [...agentQueryKeys.all, "turboPackages", ...scope],
     queryFn: async () => {
       const packages = await client.getPackageGraph({ excludeRoot: true });
       return packages as TurboPackage[];
     },
+    enabled: hasProject,
   });
-
   const allTasks = useMemo(() => {
     const taskSet = new Set<string>();
     for (const pkg of query.data ?? []) {

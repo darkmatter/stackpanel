@@ -36,7 +36,7 @@ interface SetupWizardProps {
 }
 
 export function SetupWizard({ initialStep }: SetupWizardProps) {
-  const { token, isConnected } = useAgentContext();
+  const { token, isConnected, selectedProjectId } = useAgentContext();
   const agentClient = useAgentClient();
   const { config: nixConfig, panels, isLoading: nixConfigLoading, error } = useStudioPanels();
   const panelSteps = getSetupPanelSteps(panels);
@@ -71,7 +71,7 @@ export function SetupWizard({ initialStep }: SetupWizardProps) {
 
   // Recipients
   const recipients = useRecipients();
-  const recipientsCount = recipients.data?.recipients.length ?? 0;
+  const recipientsCount = recipients.data?.recipients?.length ?? 0;
   const keys = useSopsAgeKeysStatus();
 
   // Derive values from config
@@ -111,9 +111,14 @@ export function SetupWizard({ initialStep }: SetupWizardProps) {
   // ==========================================================================
 
   const loadConfig = useCallback(async () => {
-    if (!isConnected) return;
+    if (!isConnected || !selectedProjectId) {
+      setProjectInfo(null);
+      setKmsConfig(null);
+      setGroupsInitialized({});
+      setIsLoading(false);
+      return;
+    }
     setIsLoading(true);
-
     const client = agentClient;
 
     // Load project info
@@ -148,7 +153,7 @@ export function SetupWizard({ initialStep }: SetupWizardProps) {
     setGroupsInitialized(initMap);
 
     setIsLoading(false);
-  }, [isConnected, agentClient, nixConfig]);
+  }, [isConnected, selectedProjectId, agentClient, nixConfig]);
 
   useEffect(() => {
     loadConfig();
@@ -234,7 +239,7 @@ export function SetupWizard({ initialStep }: SetupWizardProps) {
   ];
   const requiredComplete = requiredSteps.filter(Boolean).length;
   const progress = (requiredComplete / requiredSteps.length) * 100;
-  const catalogReady = isConnected && !nixConfigLoading && !error && !!nixConfig;
+  const catalogReady = isConnected && !!selectedProjectId && !nixConfigLoading && !error && !!nixConfig;
   const coreReady = catalogReady && !isLoading;
   const setupComplete = coreReady && requiredComplete === requiredSteps.length;
   const unknownStep =
@@ -346,6 +351,10 @@ export function SetupWizard({ initialStep }: SetupWizardProps) {
             {!isConnected ? (
               <p className="text-sm text-muted-foreground">
                 Connect to the agent to load project setup steps.
+              </p>
+            ) : !selectedProjectId ? (
+              <p className="text-sm text-muted-foreground">
+                Select or open a project to load project setup steps.
               </p>
             ) : error ? (
               <p role="alert" className="text-sm text-destructive">

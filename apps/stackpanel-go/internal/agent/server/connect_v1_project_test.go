@@ -160,14 +160,24 @@ func TestRequireProjectScopesPerRequestWithoutMutatingServer(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	})
 
-	// Without project header/query and no default, returns 428.
+	// Without project header/query and no default, returns 428 with success: false.
 	rec := httptest.NewRecorder()
 	handler(rec, httptest.NewRequest(http.MethodGet, "/api/healthchecks", nil))
 	if rec.Code != http.StatusPreconditionRequired || seenRoot != "" {
 		t.Fatalf("without project header: code=%d seenRoot=%q, want 428", rec.Code, seenRoot)
 	}
+	var errBody struct {
+		Success bool   `json:"success"`
+		Error   string `json:"error"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &errBody); err != nil {
+		t.Fatalf("unmarshal 428 response: %v (body=%s)", err, rec.Body.String())
+	}
+	if errBody.Success || errBody.Error == "" {
+		t.Fatalf("428 envelope = %+v, want success=false with non-empty error", errBody)
+	}
 
-	// Unknown explicit project ID returns 404.
+	// Unknown explicit project ID returns 404 with success: false.
 	rec = httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/api/healthchecks", nil)
 	req.Header.Set("X-Stackpanel-Project", "does-not-exist")
@@ -175,7 +185,16 @@ func TestRequireProjectScopesPerRequestWithoutMutatingServer(t *testing.T) {
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("unknown project header: code=%d, want 404", rec.Code)
 	}
-
+	errBody = struct {
+		Success bool   `json:"success"`
+		Error   string `json:"error"`
+	}{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &errBody); err != nil {
+		t.Fatalf("unmarshal 404 response: %v (body=%s)", err, rec.Body.String())
+	}
+	if errBody.Success || errBody.Error == "" {
+		t.Fatalf("404 envelope = %+v, want success=false with non-empty error", errBody)
+	}
 	// Valid X-Stackpanel-Project scopes the request without mutating parent Server.
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodGet, "/api/healthchecks", nil)
