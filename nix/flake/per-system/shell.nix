@@ -281,7 +281,7 @@ let
     '';
 
   nonEmptyHooks = lib.filter (hookStr: trim (builtins.unsafeDiscardStringContext hookStr) != "");
-  beforeHooks = nonEmptyHooks hooks.before;
+ beforeHooks = nonEmptyHooks hooks.before;
   mainHooks = nonEmptyHooks hooks.main;
   afterHooks = nonEmptyHooks hooks.after;
   totalHooks = builtins.length beforeHooks + builtins.length mainHooks + builtins.length afterHooks;
@@ -741,7 +741,7 @@ let
     destination = "/shellhook.sh";
   };
 in
-pkgs.mkShell {
+pkgs.mkShellNoCC {
   name = "stackpanel-${spConfig.name or "dev"}";
 
   packages = shellPackages;
