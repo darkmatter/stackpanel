@@ -94,12 +94,23 @@ export interface UseConfigurationResult {
   setCachixCache: (value: string) => void;
   cachixTokenPath: string;
   setCachixTokenPath: (value: string) => void;
+  gradientEnabled: boolean;
+  setGradientEnabled: (value: boolean) => void;
+  gradientServer: string;
+  setGradientServer: (value: string) => void;
+  gradientCache: string;
+  setGradientCache: (value: string) => void;
+  gradientPublicKey: string;
+  setGradientPublicKey: (value: string) => void;
+  gradientNetrcFile: string;
+  setGradientNetrcFile: (value: string) => void;
   savingCache: boolean;
   saveCache: () => Promise<void>;
 
   // Derived values
   secretsEnabled: boolean;
   cachixControlsDisabled: boolean;
+  gradientControlsDisabled: boolean;
 }
 
 export function useConfiguration(): UseConfigurationResult {
@@ -216,11 +227,17 @@ export function useConfiguration(): UseConfigurationResult {
   const [cachixEnabled, setCachixEnabled] = useState(false);
   const [cachixCache, setCachixCache] = useState("");
   const [cachixTokenPath, setCachixTokenPath] = useState("");
+  const [gradientEnabled, setGradientEnabled] = useState(false);
+  const [gradientServer, setGradientServer] = useState("");
+  const [gradientCache, setGradientCache] = useState("");
+  const [gradientPublicKey, setGradientPublicKey] = useState("");
+  const [gradientNetrcFile, setGradientNetrcFile] = useState("");
   const [savingCache, setSavingCache] = useState(false);
 
   // Derived values
   const secretsEnabled = secretsData?.enable ?? secretsConfig?.enable ?? false;
   const cachixControlsDisabled = !cacheEnabled || !secretsEnabled;
+  const gradientControlsDisabled = !cacheEnabled || !gradientEnabled;
 
   // Sync effects - only sync initial data once to avoid overwriting user input
   useEffect(() => {
@@ -315,6 +332,12 @@ export function useConfiguration(): UseConfigurationResult {
     setCachixEnabled(cacheData?.cachix?.enable ?? false);
     setCachixCache(cacheData?.cachix?.cache ?? "");
     setCachixTokenPath(cacheData?.cachix?.["token-path"] ?? "");
+    const gradient = cacheData?.gradient;
+    setGradientEnabled(gradient?.enable ?? false);
+    setGradientServer(gradient?.server ?? "");
+    setGradientCache(gradient?.cache ?? "");
+    setGradientPublicKey(gradient?.public_key ?? "");
+    setGradientNetrcFile(gradient?.netrc_file ?? "");
   }, [cacheData]);
 
   // Fetch CA fingerprint from Step CA server
@@ -567,6 +590,14 @@ export function useConfiguration(): UseConfigurationResult {
           cache: optionalValue(cachixCache),
           "token-path": optionalValue(cachixTokenPath),
         },
+        gradient: {
+          ...cacheData?.gradient,
+          enable: gradientEnabled,
+          server: optionalValue(gradientServer),
+          cache: optionalValue(gradientCache),
+          public_key: optionalValue(gradientPublicKey),
+          netrc_file: optionalValue(gradientNetrcFile),
+        },
       });
     } finally {
       setSavingCache(false);
@@ -577,6 +608,11 @@ export function useConfiguration(): UseConfigurationResult {
     cachixCache,
     cachixEnabled,
     cachixTokenPath,
+    gradientEnabled,
+    gradientServer,
+    gradientCache,
+    gradientPublicKey,
+    gradientNetrcFile,
     savingCache,
     setCache,
   ]);
@@ -660,11 +696,22 @@ export function useConfiguration(): UseConfigurationResult {
     setCachixCache,
     cachixTokenPath,
     setCachixTokenPath,
+    gradientEnabled,
+    setGradientEnabled,
+    gradientServer,
+    setGradientServer,
+    gradientCache,
+    setGradientCache,
+    gradientPublicKey,
+    setGradientPublicKey,
+    gradientNetrcFile,
+    setGradientNetrcFile,
     savingCache,
     saveCache,
 
     // Derived values
     secretsEnabled,
     cachixControlsDisabled,
+    gradientControlsDisabled,
   };
 }

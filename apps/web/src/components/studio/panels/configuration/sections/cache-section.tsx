@@ -14,12 +14,16 @@ interface CacheSectionProps {
 }
 
 export function CacheSection({ config }: CacheSectionProps) {
+  const server = config.gradientServer.trim();
+  const cache = config.gradientCache.trim();
+  const cacheUrl = server && cache ? `${server.replace(/\/+$/, "")}/cache/${cache}` : "";
+
   return (
     <Card className={config.cacheEnabled ? "" : "opacity-95"}>
       <CardHeader>
         <CardTitle className="flex items-center gap-2">
           <Shield className="h-5 w-5 text-accent" />
-          Binary Cache (Cachix)
+          Binary Cache
         </CardTitle>
       </CardHeader>
       <CardContent className="space-y-4">
@@ -35,7 +39,7 @@ export function CacheSection({ config }: CacheSectionProps) {
           <div>
             <p className="font-medium text-sm">Enable binary cache</p>
             <p className="text-muted-foreground text-xs">
-              Use Cachix to speed up local builds
+              Use Cachix or Gradient to speed up local builds
             </p>
           </div>
           <Switch
@@ -80,6 +84,65 @@ export function CacheSection({ config }: CacheSectionProps) {
             />
           </div>
         </div>
+        <section className="space-y-4 border-t border-border pt-4">
+          <div className="flex items-center justify-between rounded-lg border border-border px-4 py-3">
+            <Label htmlFor="gradient-enabled">Use Gradient cache</Label>
+            <Switch
+              id="gradient-enabled"
+              checked={config.gradientEnabled}
+              onCheckedChange={config.setGradientEnabled}
+              disabled={!config.cacheEnabled}
+            />
+          </div>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div className="grid gap-2">
+              <Label htmlFor="gradient-server">Server URL</Label>
+              <Input
+                id="gradient-server"
+                type="url"
+                placeholder="https://gradient.darkmatter.io"
+                value={config.gradientServer}
+                onChange={(event) => config.setGradientServer(event.target.value)}
+                disabled={config.gradientControlsDisabled}
+              />
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="gradient-cache">Cache name</Label>
+              <Input
+                id="gradient-cache"
+                placeholder="main"
+                value={config.gradientCache}
+                onChange={(event) => config.setGradientCache(event.target.value)}
+                disabled={config.gradientControlsDisabled}
+              />
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="gradient-public-key">Public key</Label>
+              <Input
+                id="gradient-public-key"
+                placeholder="gradient.darkmatter.io-main:..."
+                value={config.gradientPublicKey}
+                onChange={(event) => config.setGradientPublicKey(event.target.value)}
+                disabled={config.gradientControlsDisabled}
+              />
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="gradient-netrc">Netrc file (optional)</Label>
+              <Input
+                id="gradient-netrc"
+                placeholder="/etc/nix/netrc"
+                value={config.gradientNetrcFile}
+                onChange={(event) => config.setGradientNetrcFile(event.target.value)}
+                disabled={config.gradientControlsDisabled}
+              />
+            </div>
+          </div>
+          {cacheUrl && (
+            <p className="break-all text-xs text-muted-foreground">
+              Cache URL: <code>{cacheUrl}</code>
+            </p>
+          )}
+        </section>
         <div className="flex justify-between text-xs text-muted-foreground">
           <div className="flex items-center gap-2">
             <Badge variant="secondary">Secrets</Badge>
@@ -91,7 +154,7 @@ export function CacheSection({ config }: CacheSectionProps) {
             ) : null}
             <span>
               {config.cachixControlsDisabled
-                ? "Enable secrets and cache to push"
+                ? "Enable secrets and cache for Cachix push"
                 : "Ready for Cachix push"}
             </span>
           </div>

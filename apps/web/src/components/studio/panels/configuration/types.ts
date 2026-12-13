@@ -53,6 +53,13 @@ export type BinaryCacheData = {
     cache?: string;
     "token-path"?: string;
   };
+  gradient?: {
+    enable?: boolean;
+    server?: string;
+    cache?: string;
+    public_key?: string;
+    netrc_file?: string;
+  };
 };
 
 export type ProjectData = {

@@ -79,6 +79,18 @@ let
 
     binaryCache = {
       enable = cfg.binary-cache.enable or false;
+      gradient =
+        let
+          gradientCfg = cfg.binary-cache.gradient or { };
+          server = builtins.head (builtins.split "/+$" (gradientCfg.server or ""));
+          cache = gradientCfg.cache or "";
+        in
+        {
+          inherit server cache;
+          enable = gradientCfg.enable or false;
+          cacheUrl = if server != "" && cache != "" then "${server}/cache/${cache}" else "";
+          publicKey = gradientCfg.public-key or "";
+        };
       cachix = {
         enable = cfg.binary-cache.cachix.enable or false;
         cache = cfg.binary-cache.cachix.cache or "";
