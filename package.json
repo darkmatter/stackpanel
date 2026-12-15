@@ -22,7 +22,7 @@
       "@aws-sdk/credential-providers": "^3.0.0",
       "@cloudflare/containers": "^0.1.1",
       "@cloudflare/vite-plugin": "^1.13.12",
-      "@cloudflare/workers-types": "^4.20250805.0",
+      "@cloudflare/workers-types": "^5.20261214.1",
       "@distilled.cloud/aws": "1.0.0-rc.23",
       "@distilled.cloud/cloudflare-bundler": "0.5.4",
       "@distilled.cloud/cloudflare": "1.0.0-rc.23",
@@ -92,7 +92,7 @@
   "devDependencies": {
     "@aws-sdk/client-s3": "^3.1172.0",
     "@aws-sdk/client-ssm": "^3.1172.0",
-    "@cloudflare/workers-types": "^4.20260702.1",
+    "@cloudflare/workers-types": "^5.20261214.1",
     "@effect/language-service": "^0.87.5",
     "@gen/config": "workspace:*",
     "@gen/env": "workspace:*",
