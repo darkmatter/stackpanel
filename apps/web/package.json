@@ -132,7 +132,7 @@
   },
   "devDependencies": {
     "@alchemy.run/frontend-frameworks": "catalog:",
-    "@cloudflare/workers-types": "4.20260508.1",
+    "@cloudflare/workers-types": "5.20261214.1",
     "@effect/platform-bun": "catalog:",
     "@effect/platform-node": "catalog:",
     "@playwright/test": "^1.59.1",
