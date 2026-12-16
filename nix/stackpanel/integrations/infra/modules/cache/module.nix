@@ -166,9 +166,13 @@ in
           pathPrefix = cfg.ssm.path-prefix;
         };
       };
-      dependencies = {
-        "alchemy" = "^0.81.2";
-      };
+      dependencies =
+        let
+          versions = import ../../versions.nix;
+        in
+        {
+          "@alchemy.run/docker" = versions.alchemy;
+        };
       outputs = {
         redisUrl = {
           description = "Redis connection URL (endpoint)";

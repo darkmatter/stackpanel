@@ -337,9 +337,8 @@ in
           };
         };
       };
-      dependencies = lib.optionalAttrs (cfg.source == "aws-ec2") {
-        "@aws-sdk/client-ec2" = "^3.953.0";
-      };
+      # The AWS lookups use @distilled.cloud/aws, a base infra dependency.
+      dependencies = { };
       outputs =
         let
           mkOutput = key: desc: {

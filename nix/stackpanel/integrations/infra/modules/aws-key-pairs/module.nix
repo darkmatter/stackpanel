@@ -62,9 +62,8 @@ mkInfraModule {
     inherit (cfg) keys;
   };
 
-  dependencies = {
-    "@aws-sdk/client-ec2" = "catalog:";
-  };
+  # @alchemy.run/aws is an infra package default.
+  dependencies = { };
 
   outputs = {
     keyNames = "Key pair names (JSON)";

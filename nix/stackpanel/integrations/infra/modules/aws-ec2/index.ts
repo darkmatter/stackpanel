@@ -1,7 +1,8 @@
 // ==============================================================================
 // AWS EC2 Instances Module
 // ==============================================================================
-import Infra from "@stackpanel/infra";
+import * as Effect from "effect/Effect";
+import * as Infra from "@stackpanel/infra";
 import { Ec2Instance } from "@stackpanel/infra/resources/ec2-instance";
 
 interface SshConfig {
@@ -38,86 +39,82 @@ interface AwsEc2Inputs {
   instances: InstanceInput[];
 }
 
-const infra = new Infra("aws-ec2");
-const inputs = infra.inputs<AwsEc2Inputs>(
-  process.env.STACKPANEL_INFRA_INPUTS_OVERRIDES,
-);
+class AwsEc2InputError extends Error {}
 
-const defaults = inputs.defaults ?? ({} as InstanceInput);
-const resolvedInstances = inputs.instances ?? [];
+const infra = Infra.make("aws-ec2");
 
-const instanceIds: string[] = [];
-const publicIps: string[] = [];
-const privateIps: string[] = [];
-const publicDns: string[] = [];
-const machines: Record<string, Record<string, unknown>> = {};
+export default Effect.gen(function* () {
+  const inputs = yield* infra.inputs<AwsEc2Inputs>();
+  const defaults = inputs.defaults ?? ({} as InstanceInput);
 
-for (const instance of resolvedInstances) {
-  const resolved: InstanceInput = {
-    ...defaults,
-    ...instance,
-    tags: { ...(defaults.tags ?? {}), ...(instance.tags ?? {}) },
-    machine: {
-      ...(defaults.machine ?? {}),
-      ...(instance.machine ?? {}),
-      ssh: { ...(defaults.machine?.ssh ?? {}), ...(instance.machine?.ssh ?? {}) },
-    },
-  };
+  const resolved = (inputs.instances ?? []).map(
+    (instance): InstanceInput => ({
+      ...defaults,
+      ...instance,
+      tags: { ...(defaults.tags ?? {}), ...(instance.tags ?? {}) },
+      machine: {
+        ...(defaults.machine ?? {}),
+        ...(instance.machine ?? {}),
+        ssh: { ...(defaults.machine?.ssh ?? {}), ...(instance.machine?.ssh ?? {}) },
+      },
+    }),
+  );
 
-  const associatePublicIp = resolved.associatePublicIp ?? true;
-  if (!resolved.subnetId) {
-    throw new Error(`EC2 instance "${resolved.name}" is missing required subnetId`);
-  }
-
-  const resource = await Ec2Instance(infra.id(resolved.name), {
-    name: resolved.name,
-    ami: resolved.ami,
-    instanceType: resolved.instanceType ?? "t3.micro",
-    subnetId: resolved.subnetId,
-    securityGroupIds: resolved.securityGroupIds ?? [],
-    keyName: resolved.keyName ?? undefined,
-    iamInstanceProfile: resolved.iamInstanceProfile ?? undefined,
-    userData: resolved.userData ?? undefined,
-    rootVolumeSize: resolved.rootVolumeSize ?? undefined,
-    associatePublicIp,
-    tags: resolved.tags ?? {},
+  const instances = yield* Effect.forEach(resolved, (instance) => {
+    if (!instance.subnetId) {
+      return Effect.die(new AwsEc2InputError(`EC2 instance "${instance.name}" is missing required subnetId`));
+    }
+    return Ec2Instance(infra.id(instance.name), {
+      name: instance.name,
+      ami: instance.ami,
+      instanceType: instance.instanceType ?? "t3.micro",
+      subnetId: instance.subnetId,
+      securityGroupIds: instance.securityGroupIds ?? [],
+      keyName: instance.keyName ?? undefined,
+      iamInstanceProfile: instance.iamInstanceProfile ?? undefined,
+      userData: instance.userData ?? undefined,
+      rootVolumeSize: instance.rootVolumeSize ?? undefined,
+      associatePublicIp: instance.associatePublicIp ?? true,
+      tags: instance.tags ?? {},
+    });
   });
 
-  instanceIds.push(resource.instanceId);
-  if (resource.publicIp) publicIps.push(resource.publicIp);
-  if (resource.privateIp) privateIps.push(resource.privateIp);
-  if (resource.publicDns) publicDns.push(resource.publicDns);
+  const machines = Object.fromEntries(
+    resolved.map((instance, index) => {
+      const resource = instances[index]!;
+      return [
+        instance.name,
+        {
+          id: resource.instanceId,
+          name: instance.name,
+          host: [resource.publicDns, resource.publicIp, resource.privateIp],
+          ssh: {
+            user: instance.machine?.ssh?.user ?? "root",
+            port: instance.machine?.ssh?.port ?? 22,
+            keyPath: instance.machine?.ssh?.keyPath ?? null,
+          },
+          tags: instance.machine?.tags ?? [],
+          roles: instance.machine?.roles ?? [],
+          targetEnv: instance.machine?.targetEnv ?? null,
+          arch: instance.machine?.arch ?? null,
+          provider: "aws-ec2",
+          publicIp: resource.publicIp,
+          privateIp: resource.privateIp,
+          labels: instance.tags ?? {},
+          metadata: {
+            instanceType: instance.instanceType ?? "t3.micro",
+            subnetId: instance.subnetId ?? null,
+          },
+        },
+      ];
+    }),
+  );
 
-  const host = resource.publicDns ?? resource.publicIp ?? resource.privateIp ?? null;
-
-  machines[resolved.name] = {
-    id: resource.instanceId,
-    name: resolved.name,
-    host,
-    ssh: {
-      user: resolved.machine?.ssh?.user ?? "root",
-      port: resolved.machine?.ssh?.port ?? 22,
-      keyPath: resolved.machine?.ssh?.keyPath ?? null,
-    },
-    tags: resolved.machine?.tags ?? [],
-    roles: resolved.machine?.roles ?? [],
-    targetEnv: resolved.machine?.targetEnv ?? null,
-    arch: resolved.machine?.arch ?? null,
-    provider: "aws-ec2",
-    publicIp: resource.publicIp ?? null,
-    privateIp: resource.privateIp ?? null,
-    labels: resolved.tags ?? {},
-    metadata: {
-      instanceType: resolved.instanceType ?? "t3.micro",
-      subnetId: resolved.subnetId ?? null,
-    },
+  return {
+    instanceIds: Infra.json(instances.map((instance) => instance.instanceId)),
+    publicIps: Infra.json(instances.map((instance) => instance.publicIp), (ips: string[]) => ips.filter(Boolean)),
+    privateIps: Infra.json(instances.map((instance) => instance.privateIp), (ips: string[]) => ips.filter(Boolean)),
+    publicDns: Infra.json(instances.map((instance) => instance.publicDns), (names: string[]) => names.filter(Boolean)),
+    machines: Infra.machinesJson(machines),
   };
-}
-
-export default {
-  instanceIds: JSON.stringify(instanceIds),
-  publicIps: JSON.stringify(publicIps),
-  privateIps: JSON.stringify(privateIps),
-  publicDns: JSON.stringify(publicDns),
-  machines: JSON.stringify(machines),
-};
+});

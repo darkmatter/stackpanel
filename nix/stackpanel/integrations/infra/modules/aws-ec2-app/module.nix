@@ -938,18 +938,8 @@ in
         inherit (cfg) defaults;
         inherit (cfg) apps;
       };
-      dependencies =
-        let
-          version = "^3.953.0";
-        in
-        {
-          "@aws-sdk/client-ec2" = version;
-          "@aws-sdk/client-iam" = version;
-          "@aws-sdk/client-elastic-load-balancing-v2" = version;
-          "@aws-sdk/client-ecr" = version;
-          "@aws-sdk/client-ssm" = version;
-          "@aws-sdk/client-sts" = version;
-        };
+      # @alchemy.run/aws and @distilled.cloud/aws are infra package defaults.
+      dependencies = { };
       outputs =
         let
           mkOutput = key: desc: {

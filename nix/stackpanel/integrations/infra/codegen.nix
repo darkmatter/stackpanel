@@ -4,11 +4,13 @@
 # Code generation engine for the infrastructure module system.
 #
 # Generates via stackpanel.files.entries:
-#   - src/index.ts       (Infra class with embedded project config)
+#   - src/index.ts       (module helpers with embedded project config)
+#   - src/outputs.ts     (output sync to the storage backend)
+#   - src/aws.ts         (plan-time AWS lookups)
 #   - src/types.ts       (per-module input TypeScript interfaces)
-#   - src/resources/*.ts  (custom alchemy resources still needed by infra modules)
+#   - src/resources/*.ts (stackpanel's own Alchemy resources)
 #   - modules/<id>.ts    (copied from module path attributes)
-#   - alchemy.run.ts     (orchestrator)
+#   - alchemy.run.ts     (Alchemy v2 stack)
 #   - package.json       (union of all module dependencies)
 #   - tsconfig.json      (TypeScript config)
 #
@@ -212,13 +214,31 @@ let
     builtins.replaceStrings [ "__PROJECT_CONFIG__" ] [ (builtins.toJSON inputsJson.__config__) ]
       infraTemplate;
 
-  # Static resource files (no substitution needed)
-  iamRoleTs = builtins.readFile ./templates/iam-role.tpl.ts;
-  securityGroupTs = builtins.readFile ./templates/security-group.tpl.ts;
-  keyPairTs = builtins.readFile ./templates/key-pair.tpl.ts;
-  iamInstanceProfileTs = builtins.readFile ./templates/iam-instance-profile.tpl.ts;
-  ec2LifecycleTs = builtins.readFile ./templates/ec2-lifecycle.tpl.ts;
-  ec2InstanceTs = builtins.readFile ./templates/ec2-instance.tpl.ts;
+  # Static library files (no substitution needed)
+  staticTemplates = {
+    "src/outputs.ts" = {
+      file = ./templates/outputs.tpl.ts;
+      description = "Infra output sync";
+    };
+    "src/aws.ts" = {
+      file = ./templates/aws.tpl.ts;
+      description = "Plan-time AWS lookups for infra modules";
+    };
+    "src/resources/ec2-lifecycle.ts" = {
+      file = ./templates/ec2-lifecycle.tpl.ts;
+      description = "EC2 lifecycle helpers (normalization, replacement)";
+    };
+    "src/resources/ec2-instance.ts" = {
+      file = ./templates/ec2-instance.tpl.ts;
+      description = "EC2 instance Alchemy resource";
+    };
+    "src/resources/upstash-redis.ts" = {
+      file = ./templates/upstash-redis.tpl.ts;
+      description = "Upstash Redis Alchemy resource";
+    };
+  };
+
+  versions = import ./versions.nix;
 
   # ============================================================================
   # Generated: src/types.ts (per-module input interfaces)
@@ -243,94 +263,108 @@ let
     '';
 
   # ============================================================================
-  # Generated: alchemy.run.ts (orchestrator)
+  # Generated: alchemy.run.ts (Alchemy v2 stack)
   #
-  # Uses @gen/alchemy for app creation (shared state store config) instead
-  # of inline alchemy boilerplate.
+  # Every module default-exports an Effect that declares its resources and
+  # returns its outputs. The stack runs them in order, then declares the
+  # resources that sync outputs to the storage backend.
   # ============================================================================
+  moduleVar = id: builtins.replaceStrings [ "-" ] [ "_" ] id;
+
+  # Provider packages a module may depend on, beyond the AWS and Cloudflare
+  # providers every infra stack loads.
+  optionalProviders = {
+    "@alchemy.run/neon" = {
+      import = ''import * as Neon from "@alchemy.run/neon";'';
+      layer = "Neon.providers()";
+    };
+    "@alchemy.run/docker" = {
+      import = ''import * as Docker from "@alchemy.run/docker";'';
+      layer = "Docker.providers()";
+    };
+  };
+  usedProviders = lib.filterAttrs (
+    pkg: _: lib.any (mod: mod.dependencies ? ${pkg}) (builtins.attrValues cfg.modules)
+  ) optionalProviders;
+
   alchemyRunTs =
     let
-      legacyProviderImports = ''
-        // Register legacy custom-resource providers so pending deletions from
-        // earlier generated stacks can still be finalized after migrations.
-        import "./src/resources/ec2-instance.ts";
-        import "./src/resources/iam-instance-profile.ts";
-        import "./src/resources/iam-role.ts";
-        import "./src/resources/key-pair.ts";
-        import "./src/resources/security-group.ts";
-      '';
+      moduleImports = lib.concatMapStringsSep "\n" (
+        id: ''import ${moduleVar id} from "${moduleImportPath id}";''
+      ) sortedModuleIds;
 
-      # Dynamic imports for each module
-      moduleImports = lib.concatMapStringsSep "\n" (id: ''
-        const ${
-          builtins.replaceStrings [ "-" ] [ "_" ] id
-        }Outputs = (await import("${moduleImportPath id}")).default;
-      '') moduleIds;
+      runModules = lib.concatMapStringsSep "\n" (
+        id: "  const ${moduleVar id}Outputs = yield* ${moduleVar id};"
+      ) sortedModuleIds;
 
-      # syncAll argument
       syncAllArg = lib.concatMapStringsSep "\n" (
         id:
         let
           mod = cfg.modules.${id};
           syncKeys = builtins.filter (k: (mod.outputs.${k}.sync or false)) (builtins.attrNames mod.outputs);
-          varName = builtins.replaceStrings [ "-" ] [ "_" ] id;
         in
-        ''
-          "${id}": {
-            outputs: ${varName}Outputs,
-            syncKeys: ${builtins.toJSON syncKeys},
-          },''
-      ) moduleIds;
+        "    \"${id}\": { outputs: ${moduleVar id}Outputs, syncKeys: ${builtins.toJSON syncKeys} },"
+      ) sortedModuleIds;
 
-      # Legacy infra package entrypoint (standalone Alchemy v2 module replaces @gen/alchemy).
-      useGenAlchemy = false;
+      returnArg = lib.concatMapStringsSep "\n" (
+        id: "    \"${id}\": ${moduleVar id}Outputs,"
+      ) sortedModuleIds;
+
+      providerImports = lib.concatMapStringsSep "\n" (p: p.import) (builtins.attrValues usedProviders);
+      providerLayers = lib.concatMapStrings (p: "\n      ${p.layer},") (
+        builtins.attrValues usedProviders
+      );
     in
-    if useGenAlchemy then
-      ''
-        // Generated by stackpanel — do not edit manually.
-        import { createApp } from "@gen/alchemy";
-        import Infra from "./src/index.ts";
-        ${legacyProviderImports}
+    ''
+      // Generated by stackpanel — do not edit manually.
+      import * as AWS from "@alchemy.run/aws";
+      import * as Cloudflare from "@alchemy.run/cloudflare";
+      ${providerImports}
+      import * as Alchemy from "alchemy";
+      import * as Config from "effect/Config";
+      import * as Effect from "effect/Effect";
+      import * as Layer from "effect/Layer";
+      import { InfraOutputsProvider, syncOutputs } from "./src/outputs.ts";
+      import { Ec2InstanceProvider } from "./src/resources/ec2-instance.ts";
+      import { UpstashRedisProvider } from "./src/resources/upstash-redis.ts";
 
-        const app = await createApp("${projectName}-infra");
+      ${moduleImports}
 
-        // Import and run infra modules
-        ${moduleImports}
+      const program = Effect.gen(function* () {
+      ${runModules}
 
-        // Sync declared outputs to storage backend
-        await Infra.syncAll({
-        ${syncAllArg}
+        // Sync declared outputs to the storage backend
+        yield* syncOutputs({
+      ${syncAllArg}
         });
 
-        await app.finalize();
-      ''
-    else
-      ''
-        // Generated by stackpanel — do not edit manually.
-        import alchemy from "alchemy";
-        import { CloudflareStateStore } from "alchemy/state";
-        import Infra from "./src/index.ts";
-        ${legacyProviderImports}
+        return {
+      ${returnArg}
+        };
+      }).pipe(
+        // A stack may only fail with a ConfigError. Any other failure while
+        // planning (an AWS lookup, a missing input) stops the deploy.
+        Effect.catch((error) => (error instanceof Config.ConfigError ? Effect.fail(error) : Effect.die(error))),
+      );
 
-        const app = await alchemy("${projectName}-infra", {
-          stateStore: process.env.CLOUDFLARE_API_TOKEN
-            ? (scope) =>
-                new CloudflareStateStore(scope, {
-                  apiToken: alchemy.secret(process.env.CLOUDFLARE_API_TOKEN!),
-                })
-            : undefined,
-        });
-
-        // Import and run infra modules
-        ${moduleImports}
-
-        // Sync declared outputs to storage backend
-        await Infra.syncAll({
-        ${syncAllArg}
-        });
-
-        await app.finalize();
-      '';
+      export default Alchemy.Stack(
+        "${projectName}-infra",
+        {
+          // The custom providers call AWS APIs, so they get the AWS
+          // credentials and region from AWS.providers().
+          providers: Layer.mergeAll(
+            Cloudflare.providers(),${providerLayers}
+            InfraOutputsProvider(),
+            Ec2InstanceProvider(),
+            UpstashRedisProvider(),
+          ).pipe(Layer.provideMerge(AWS.providers())),
+          // The shared Cloudflare state store when a Cloudflare token is
+          // set (deploys), local state otherwise.
+          state: process.env.CLOUDFLARE_API_TOKEN ? Cloudflare.state() : Alchemy.localState(),
+        },
+        program,
+      );
+    '';
 
   # ============================================================================
   # Module dependency aggregation (used by turbo.packages)
@@ -393,7 +427,7 @@ let
       > Auto-generated by Stackpanel — do not edit manually.
       > Regenerate with `write-files` or restart devshell.
 
-      Infrastructure-as-code package for **${projectName}**, powered by [Alchemy](https://github.com/sam-goodwin/alchemy).
+      Infrastructure-as-code package for **${projectName}**, powered by [Alchemy v2](https://v2.alchemy.run).
 
       ## Modules (${toString (lib.length sortedModuleIds)})
 
@@ -402,11 +436,15 @@ let
       ## Usage
 
       ```bash
+      # Preview changes (add --adopt to take over resources an earlier
+      # release created)
+      infra:plan --stage <stage>
+
       # Deploy all infra modules
-      cd ${outputDir} && bun run alchemy.run.ts
+      infra:deploy --stage <stage>
 
       # Destroy all resources
-      cd ${outputDir} && bun run alchemy.run.ts --destroy
+      infra:destroy --stage <stage>
       ```
 
       ## Storage Backend
@@ -417,11 +455,14 @@ let
 
       ```
       ${outputDir}/
-      ├── alchemy.run.ts          # Orchestrator (imports all modules, syncs outputs)
+      ├── alchemy.run.ts          # Alchemy stack (runs all modules, syncs outputs)
       ├── package.json
       ├── tsconfig.json
       ├── src/
-      │   ├── index.ts            # Infra class (input resolution, output sync)
+      │   ├── index.ts            # Module helpers (inputs, resource ids)
+      │   ├── outputs.ts          # Output sync to the storage backend
+      │   ├── aws.ts              # Plan-time AWS lookups
+      │   ├── resources/          # stackpanel's own Alchemy resources
       │   └── types.ts            # Per-module TypeScript interfaces
       └── modules/
       ${lib.concatMapStringsSep "" (id: "    ├── ${id}.ts\n") sortedModuleIds}```
@@ -433,17 +474,23 @@ let
   tsconfigJsonValue = {
     compilerOptions = {
       target = "ES2022";
-      module = "ES2022";
+      module = "ESNext";
       moduleResolution = "bundler";
       strict = true;
       esModuleInterop = true;
       skipLibCheck = true;
       forceConsistentCasingInFileNames = true;
       resolveJsonModule = true;
-      declaration = true;
-      declarationMap = true;
-      outDir = "./dist";
+      allowImportingTsExtensions = true;
+      noEmit = true;
+      types = [ "node" ];
       rootDir = ".";
+      # Modules import the generated library by this stable name, whatever
+      # the package is called. Bun applies these paths at runtime too.
+      paths = {
+        "@stackpanel/infra" = [ "./src/index.ts" ];
+        "@stackpanel/infra/*" = [ "./src/*.ts" ];
+      };
     };
     include = [
       "src/**/*.ts"
@@ -454,6 +501,7 @@ let
       "node_modules"
       "dist"
       ".alchemy"
+      "**/*.test.ts"
     ];
   };
 
@@ -505,11 +553,11 @@ let
         module = "infra";
       };
 
-      # Infra class library
+      # Module helper library
       "${outputDir}/src/index.ts" = {
         text = infraClassTs;
         mode = "0644";
-        description = "Infra class library (@stackpanel/infra)";
+        description = "Infra module helpers (@stackpanel/infra)";
         source = "infra";
         module = "infra";
       };
@@ -523,55 +571,11 @@ let
         module = "infra";
       };
 
-      # Custom alchemy resources
-      "${outputDir}/src/resources/iam-role.ts" = {
-        text = iamRoleTs;
-        mode = "0644";
-        description = "Custom IAM Role alchemy resource";
-        source = "infra";
-        module = "infra";
-      };
-      "${outputDir}/src/resources/security-group.ts" = {
-        text = securityGroupTs;
-        mode = "0644";
-        description = "Custom Security Group alchemy resource";
-        source = "infra";
-        module = "infra";
-      };
-      "${outputDir}/src/resources/key-pair.ts" = {
-        text = keyPairTs;
-        mode = "0644";
-        description = "Custom Key Pair alchemy resource";
-        source = "infra";
-        module = "infra";
-      };
-      "${outputDir}/src/resources/iam-instance-profile.ts" = {
-        text = iamInstanceProfileTs;
-        mode = "0644";
-        description = "Custom IAM Instance Profile alchemy resource";
-        source = "infra";
-        module = "infra";
-      };
-      "${outputDir}/src/resources/ec2-lifecycle.ts" = {
-        text = ec2LifecycleTs;
-        mode = "0644";
-        description = "EC2 lifecycle helpers (normalization, replacement, migration)";
-        source = "infra";
-        module = "infra";
-      };
-      "${outputDir}/src/resources/ec2-instance.ts" = {
-        text = ec2InstanceTs;
-        mode = "0644";
-        description = "Custom EC2 Instance alchemy resource";
-        source = "infra";
-        module = "infra";
-      };
-
-      # Orchestrator
+      # Alchemy stack
       "${outputDir}/alchemy.run.ts" = {
         text = alchemyRunTs;
         mode = "0644";
-        description = "Alchemy orchestrator (entrypoint)";
+        description = "Alchemy stack (entrypoint)";
         source = "infra";
         module = "infra";
       };
@@ -610,6 +614,16 @@ let
         module = "infra";
       };
     }
+    // lib.mapAttrs' (
+      path: tpl:
+      lib.nameValuePair "${outputDir}/${path}" {
+        text = builtins.readFile tpl.file;
+        mode = "0644";
+        inherit (tpl) description;
+        source = "infra";
+        module = "infra";
+      }
+    ) staticTemplates
     // moduleFileEntries;
 
     # ==========================================================================
@@ -631,7 +645,11 @@ let
       dependencies =
         let
           packageDeps = {
-            alchemy = "^0.81.2";
+            alchemy = versions.alchemy;
+            "@alchemy.run/aws" = versions.alchemy;
+            "@alchemy.run/cloudflare" = versions.alchemy;
+            "@distilled.cloud/aws" = versions.distilled;
+            effect = versions.effect;
           }
           // validatedDeps
           // cfg.package.dependencies;
@@ -641,7 +659,9 @@ let
           builtins.throw "infra package dependencies must declare explicit versions (found catalog: for ${lib.concatStringsSep ", " invalidCatalogDeps})"
         else
           packageDeps;
-      devDependencies = { };
+      devDependencies = {
+        "@types/node" = "^22.20.5";
+      };
       exports = {
         "." = {
           default = "./src/index.ts";
@@ -670,6 +690,9 @@ let
         };
         postinstall = {
           exec = "test -f bun.lock && bun2nix -o bun.nix || true";
+        };
+        typecheck = {
+          exec = "tsgo --noEmit";
         };
       };
     };
@@ -733,7 +756,8 @@ let
 
             # NPM packages required by the TypeScript implementation.
             dependencies = {
-              # "@aws-sdk/client-s3" = "catalog:";
+              # Explicit versions only; "catalog:" is rejected.
+              # "@alchemy.run/neon" = "2.0.0-beta.88";
             };
 
             # Output declarations. Short form: { key = "description"; }
@@ -753,33 +777,33 @@ let
           // ==============================================================================
           // MODULE_NAME Infra Module
           //
-          // Executed by `infra:deploy` via Alchemy.
-          // Default export must be Record<string, string> matching module.nix outputs.
+          // Part of the Alchemy v2 stack that `infra:deploy` runs. The default
+          // export is an Effect that declares resources and returns the outputs
+          // named in module.nix.
           // ==============================================================================
-          import Infra from "@stackpanel/infra";
+          import * as Effect from "effect/Effect";
+          import * as Infra from "@stackpanel/infra";
 
-          // ── Params (from module.nix inputs) ────────────────────────────────
+          // ── Inputs (from module.nix inputs) ───────────────────────────────
           interface Inputs {
             // region: string;
           }
 
-          const infra = new Infra("MODULE_ID");
-          const inputs = infra.inputs<Inputs>(
-            process.env.STACKPANEL_INFRA_INPUTS_OVERRIDES,
-          );
+          const infra = Infra.make("MODULE_ID");
 
-          // ── Resources ──────────────────────────────────────────────────────
-          //
-          // import { SomeResource } from "@stackpanel/infra/resources/some-resource";
-          // const resource = await SomeResource(infra.id("my-resource"), { ... });
-          //
-          // import { Role } from "alchemy/aws";
-          // const role = await Role(infra.id("role"), { roleName: "...", ... });
+          export default Effect.gen(function* () {
+            const inputs = yield* infra.inputs<Inputs>();
 
-          // ── Outputs ────────────────────────────────────────────────────────
-          export default {
-            // exampleArn: resource.arn,
-          };
+            // ── Resources ────────────────────────────────────────────────────
+            //
+            // import * as AWS from "@alchemy.run/aws";
+            // const bucket = yield* AWS.S3.Bucket(infra.id("bucket"), {});
+
+            // ── Outputs ──────────────────────────────────────────────────────
+            return {
+              // bucketName: bucket.bucketName,
+            };
+          });
           TSEOF
 
           sed -i "" "s/MODULE_ID/$MODULE_ID/g" "$MODULE_DIR/index.ts"
@@ -796,7 +820,7 @@ let
           echo ""
           echo "Next steps:"
           echo "  1. Add your options to module.nix"
-          echo "  2. Implement provisioning logic in index.ts"
+          echo "  2. Declare resources in index.ts"
           echo "  3. Import the module in nix/stackpanel/integrations/infra/default.nix:"
           echo "       ./modules/$MODULE_ID/module.nix"
           echo "  4. Enable in .stack/config.nix:"
@@ -833,6 +857,24 @@ let
           {
             name = "...";
             description = "Additional alchemy deploy arguments";
+          }
+        ];
+      };
+
+      "infra:plan" = {
+        module = "infra";
+        exec = ''
+          cd "${outputDir}" && bunx alchemy plan "$@"
+        '';
+        description = "Preview infrastructure changes";
+        args = [
+          {
+            name = "--stage";
+            description = "Deployment stage to plan";
+          }
+          {
+            name = "--adopt";
+            description = "Take over existing resources that conflict with the stack";
           }
         ];
       };

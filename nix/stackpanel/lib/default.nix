@@ -217,7 +217,7 @@ in
   #     inherit config;
   #     options = { buckets = lib.mkOption { ... }; };
   #     inputs = cfg: { buckets = cfg.buckets; };
-  #     dependencies = { "@aws-sdk/client-s3" = "catalog:"; };
+  #     dependencies = { "@alchemy.run/neon" = "2.0.0-beta.88"; };
   #     outputs = { bucketArns = "Bucket ARNs (JSON)"; };
   #   }
   #

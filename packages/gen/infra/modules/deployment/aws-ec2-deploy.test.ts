@@ -1,8 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import {
-  buildUserData,
-  deriveRuntimeLayout,
-} from "./aws-ec2-deploy";
+import { buildUserData, deriveRuntimeLayout } from "./aws-ec2-userdata";
 
 describe("deriveRuntimeLayout", () => {
   test("derives runtime paths and service names from app name", () => {
@@ -35,7 +32,7 @@ describe("buildUserData", () => {
       parameterPath: "/stackpanel/staging/docs-runtime",
       port: 8080,
       region: "us-west-2",
-      rootVolumeSize: 30,
+      layout: deriveRuntimeLayout("docs_site"),
     });
 
     expect(script).toContain('APP_ROOT="/opt/stackpanel-docs-site"');

@@ -1,24 +1,16 @@
 // ==============================================================================
 // AWS Security Groups Module
 // ==============================================================================
-import Infra from "@stackpanel/infra";
-import { SecurityGroup } from "@stackpanel/infra/resources/security-group";
-
-interface SecurityGroupRule {
-  fromPort: number;
-  toPort: number;
-  protocol?: string;
-  cidrBlocks?: string[];
-  ipv6CidrBlocks?: string[];
-  securityGroupIds?: string[];
-  description?: string | null;
-}
+import * as AWS from "@alchemy.run/aws";
+import * as Effect from "effect/Effect";
+import * as Infra from "@stackpanel/infra";
+import { type RuleConfig, toSecurityGroupRules } from "@stackpanel/infra/aws";
 
 interface SecurityGroupInput {
   name: string;
   description?: string | null;
-  ingress?: SecurityGroupRule[];
-  egress?: SecurityGroupRule[];
+  ingress?: RuleConfig[];
+  egress?: RuleConfig[];
   tags?: Record<string, string>;
 }
 
@@ -27,42 +19,32 @@ interface AwsSecurityGroupsInputs {
   groups: SecurityGroupInput[];
 }
 
-const infra = new Infra("aws-security-groups");
-const inputs = infra.inputs<AwsSecurityGroupsInputs>(
-  process.env.STACKPANEL_INFRA_INPUTS_OVERRIDES,
-);
+const infra = Infra.make("aws-security-groups");
 
-const results: Record<string, string> = {};
+export default Effect.gen(function* () {
+  const inputs = yield* infra.inputs<AwsSecurityGroupsInputs>();
 
-for (const group of inputs.groups ?? []) {
-  const securityGroup = await SecurityGroup(infra.id(group.name), {
-    name: group.name,
-    description: group.description ?? group.name,
-    vpcId: inputs.vpcId,
-    ingress: (group.ingress ?? []).map((rule) => ({
-      fromPort: rule.fromPort,
-      toPort: rule.toPort,
-      protocol: rule.protocol ?? "tcp",
-      cidrBlocks: rule.cidrBlocks,
-      ipv6CidrBlocks: rule.ipv6CidrBlocks,
-      securityGroupIds: rule.securityGroupIds,
-      description: rule.description ?? undefined,
-    })),
-    egress: (group.egress ?? []).map((rule) => ({
-      fromPort: rule.fromPort,
-      toPort: rule.toPort,
-      protocol: rule.protocol ?? "-1",
-      cidrBlocks: rule.cidrBlocks ?? ["0.0.0.0/0"],
-      ipv6CidrBlocks: rule.ipv6CidrBlocks ?? ["::/0"],
-      securityGroupIds: rule.securityGroupIds,
-      description: rule.description ?? undefined,
-    })),
-    tags: group.tags,
-  });
+  const groups = yield* Effect.forEach(inputs.groups ?? [], (group) =>
+    AWS.EC2.SecurityGroup(infra.id(group.name), {
+      groupName: group.name,
+      description: group.description ?? group.name,
+      vpcId: inputs.vpcId as AWS.EC2.VpcId,
+      ingress: toSecurityGroupRules(group.ingress ?? []),
+      egress: toSecurityGroupRules(
+        (group.egress ?? []).map((rule) => ({
+          ...rule,
+          protocol: rule.protocol ?? "-1",
+          cidrBlocks: rule.cidrBlocks ?? ["0.0.0.0/0"],
+          ipv6CidrBlocks: rule.ipv6CidrBlocks ?? ["::/0"],
+        })),
+      ),
+      tags: group.tags,
+    }),
+  );
 
-  results[group.name] = securityGroup.groupId;
-}
-
-export default {
-  groupIds: JSON.stringify(results),
-};
+  return {
+    groupIds: Infra.json(
+      Object.fromEntries((inputs.groups ?? []).map((group, index) => [group.name, groups[index]!.groupId])),
+    ),
+  };
+});

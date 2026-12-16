@@ -212,9 +212,14 @@ in
           pathPrefix = cfg.ssm.path-prefix;
         };
       };
-      dependencies = {
-        "alchemy" = "^0.81.2";
-      };
+      dependencies =
+        let
+          versions = import ../../versions.nix;
+        in
+        {
+          "@alchemy.run/neon" = versions.alchemy;
+          "@alchemy.run/docker" = versions.alchemy;
+        };
       outputs = {
         databaseUrl = {
           description = "PostgreSQL connection URL";

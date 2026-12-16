@@ -1,11 +1,14 @@
 // ==============================================================================
 // Machine Inventory Infra Module
 //
-// Accepts machine definitions from Nix and emits a JSON string output.
+// Accepts machine definitions from Nix, or reads them from EC2 while the
+// stack is planned, and emits a JSON string output.
 // This output is intended to be pulled into stackpanel.infra.outputs.machines
 // and consumed by Colmena.
 // ==============================================================================
-import Infra from "@stackpanel/infra";
+import * as ec2 from "@distilled.cloud/aws/ec2";
+import * as Effect from "effect/Effect";
+import * as Infra from "@stackpanel/infra";
 
 interface MachineSshConfig {
   user?: string;
@@ -48,13 +51,7 @@ interface MachineInputs {
   };
 }
 
-const infra = new Infra("machines");
-const inputs = infra.inputs<MachineInputs>(
-  process.env.STACKPANEL_INFRA_INPUTS_OVERRIDES,
-);
-
-const source = inputs.source ?? "static";
-const machines = inputs.machines ?? {};
+const infra = Infra.make("machines");
 
 function tagMap(tags?: Array<{ Key?: string; Value?: string }>): Record<string, string> {
   const result: Record<string, string> = {};
@@ -105,88 +102,83 @@ function mapArchitecture(arch?: string | null): string | null {
   return null;
 }
 
-async function loadAwsMachines(awsConfig?: MachineInputs["aws"]): Promise<Record<string, MachineDefinition>> {
-  const config = awsConfig ?? {};
-  const { EC2Client, DescribeInstancesCommand } = await import("@aws-sdk/client-ec2");
+const loadAwsMachines = (awsConfig?: MachineInputs["aws"]) =>
+  Effect.gen(function* () {
+    const config = awsConfig ?? {};
+    const instanceIds = config.instanceIds ?? [];
+    const filters = (config.filters ?? []).map((filter) => ({
+      Name: filter.name,
+      Values: filter.values,
+    }));
 
-  const region = config.region ?? process.env.AWS_REGION ?? process.env.AWS_DEFAULT_REGION;
-  const client = new EC2Client(region ? { region } : {});
+    if (instanceIds.length === 0 && filters.length === 0) {
+      yield* Effect.logWarning("[machines] No instance IDs or filters provided; inventory will be empty.");
+      return {} as Record<string, MachineDefinition>;
+    }
 
-  const instanceIds = config.instanceIds ?? [];
-  const filters = (config.filters ?? []).map((filter) => ({
-    Name: filter.name,
-    Values: filter.values,
-  }));
+    const hostPreference = config.hostPreference ?? ["publicDns", "publicIp", "privateIp"];
+    const nameTagKeys = config.nameTagKeys ?? ["Name"];
+    const roleTagKeys = config.roleTagKeys ?? [];
+    const tagKeys = config.tagKeys ?? [];
+    const envTagKeys = config.envTagKeys ?? [];
+    const defaultSsh = config.ssh ?? { user: "root", port: 22, keyPath: null };
 
-  if (instanceIds.length === 0 && filters.length === 0) {
-    console.warn("[machines] No instance IDs or filters provided; inventory will be empty.");
-    return {};
-  }
+    const inventory: Record<string, MachineDefinition> = {};
+    let nextToken: string | undefined;
 
-  const hostPreference = config.hostPreference ?? ["publicDns", "publicIp", "privateIp"];
-  const nameTagKeys = config.nameTagKeys ?? ["Name"];
-  const roleTagKeys = config.roleTagKeys ?? [];
-  const tagKeys = config.tagKeys ?? [];
-  const envTagKeys = config.envTagKeys ?? [];
-  const defaultSsh = config.ssh ?? { user: "root", port: 22, keyPath: null };
-
-  const inventory: Record<string, MachineDefinition> = {};
-  let nextToken: string | undefined;
-
-  do {
-    const response = await client.send(
-      new DescribeInstancesCommand({
+    do {
+      const response = yield* ec2.describeInstances({
         InstanceIds: instanceIds.length > 0 ? instanceIds : undefined,
         Filters: filters.length > 0 ? filters : undefined,
         NextToken: nextToken,
-      }),
-    );
+        ...(config.region ? { region: config.region } : {}),
+      });
 
-    for (const reservation of response.Reservations ?? []) {
-      for (const instance of reservation.Instances ?? []) {
-        const instanceId = instance.InstanceId ?? "";
-        if (!instanceId) continue;
+      for (const reservation of response.Reservations ?? []) {
+        for (const instance of reservation.Instances ?? []) {
+          const instanceId = instance.InstanceId ?? "";
+          if (!instanceId) continue;
 
-        const tags = tagMap(instance.Tags);
-        const name = pickTagValue(tags, nameTagKeys) ?? instanceId;
-        const roles = collectTagValues(tags, roleTagKeys);
-        const extraTags = collectTagValues(tags, tagKeys);
-        const targetEnv = pickTagValue(tags, envTagKeys);
-        const host = pickHost(instance, hostPreference);
+          const tags = tagMap(instance.Tags);
+          const name = pickTagValue(tags, nameTagKeys) ?? instanceId;
+          const roles = collectTagValues(tags, roleTagKeys);
+          const extraTags = collectTagValues(tags, tagKeys);
+          const targetEnv = pickTagValue(tags, envTagKeys);
+          const host = pickHost(instance, hostPreference);
 
-        inventory[instanceId] = {
-          id: instanceId,
-          name,
-          host,
-          ssh: defaultSsh,
-          roles,
-          tags: extraTags,
-          provider: "aws-ec2",
-          arch: mapArchitecture(instance.Architecture),
-          publicIp: instance.PublicIpAddress ?? null,
-          privateIp: instance.PrivateIpAddress ?? null,
-          labels: tags,
-          targetEnv,
-          metadata: {
-            availabilityZone: instance.Placement?.AvailabilityZone,
-            instanceType: instance.InstanceType,
-            state: instance.State?.Name,
-          },
-        };
+          inventory[instanceId] = {
+            id: instanceId,
+            name,
+            host,
+            ssh: defaultSsh,
+            roles,
+            tags: extraTags,
+            provider: "aws-ec2",
+            arch: mapArchitecture(instance.Architecture),
+            publicIp: instance.PublicIpAddress ?? null,
+            privateIp: instance.PrivateIpAddress ?? null,
+            labels: tags,
+            targetEnv,
+            metadata: {
+              availabilityZone: instance.Placement?.AvailabilityZone,
+              instanceType: instance.InstanceType,
+              state: instance.State?.Name,
+            },
+          };
+        }
       }
-    }
 
-    nextToken = response.NextToken;
-  } while (nextToken);
+      nextToken = response.NextToken;
+    } while (nextToken);
 
-  return inventory;
-}
+    return inventory;
+  });
 
-const resolvedMachines =
-  source === "aws-ec2"
-    ? await loadAwsMachines(inputs.aws)
-    : machines;
-
-export default {
-  machines: JSON.stringify(resolvedMachines),
-};
+export default Effect.gen(function* () {
+  const inputs = yield* infra.inputs<MachineInputs>();
+  const source = inputs.source ?? "static";
+  const machines = source === "aws-ec2" ? yield* loadAwsMachines(inputs.aws) : (inputs.machines ?? {});
+  return {
+    machines: JSON.stringify(machines),
+  };
+});

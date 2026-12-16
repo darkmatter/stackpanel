@@ -1,15 +1,16 @@
 {
   "dependencies": {
-    "@aws-sdk/client-ec2": "^3.953.0",
-    "@aws-sdk/client-ecr": "^3.953.0",
-    "@aws-sdk/client-elastic-load-balancing-v2": "^3.953.0",
-    "@aws-sdk/client-iam": "^3.953.0",
-    "@aws-sdk/client-kms": "^3.953.0",
-    "@aws-sdk/client-ssm": "^3.953.0",
-    "@aws-sdk/client-sts": "^3.953.0",
-    "alchemy": "^0.81.2"
+    "@alchemy.run/aws": "2.0.0-beta.88",
+    "@alchemy.run/cloudflare": "2.0.0-beta.88",
+    "@alchemy.run/docker": "2.0.0-beta.88",
+    "@alchemy.run/frontend-frameworks": "2.0.0-beta.88",
+    "@alchemy.run/neon": "2.0.0-beta.88",
+    "@distilled.cloud/aws": "1.0.0-rc.23",
+    "alchemy": "2.0.0-beta.88",
+    "effect": "4.2.1"
   },
   "devDependencies": {
+    "@types/node": "^22.20.5",
     "bun2nix": "2.1.2"
   },
   "exports": {
@@ -26,7 +27,8 @@
     "alchemy:deploy": "alchemy deploy",
     "alchemy:destroy": "alchemy destroy",
     "alchemy:dev": "alchemy dev",
-    "postinstall": "test -f bun.lock && bun2nix -o bun.nix || true"
+    "postinstall": "test -f bun.lock && bun2nix -o bun.nix || true",
+    "typecheck": "tsgo --noEmit"
   },
   "type": "module"
 }

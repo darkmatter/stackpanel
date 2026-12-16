@@ -1,19 +1,20 @@
 // ==============================================================================
 // AWS IAM Role + Instance Profile Module
 // ==============================================================================
-import Infra from "@stackpanel/infra";
-import { IamInstanceProfile } from "@stackpanel/infra/resources/iam-instance-profile";
-import { IamRole } from "@stackpanel/infra/resources/iam-role";
+import * as AWS from "@alchemy.run/aws";
+import type { PolicyDocument } from "@alchemy.run/aws/IAM/Policy";
+import * as Effect from "effect/Effect";
+import * as Infra from "@stackpanel/infra";
 
 interface InlinePolicy {
   name: string;
-  document: Record<string, unknown>;
+  document: PolicyDocument;
 }
 
 interface AwsIamInputs {
   role: {
     name: string;
-    assumeRolePolicy?: Record<string, unknown> | null;
+    assumeRolePolicy?: PolicyDocument | null;
     managedPolicyArns?: string[];
     inlinePolicies?: InlinePolicy[];
     tags?: Record<string, string>;
@@ -24,47 +25,43 @@ interface AwsIamInputs {
   };
 }
 
-const infra = new Infra("aws-iam");
-const inputs = infra.inputs<AwsIamInputs>(
-  process.env.STACKPANEL_INFRA_INPUTS_OVERRIDES,
-);
+const infra = Infra.make("aws-iam");
 
-const assumeRolePolicy =
-  inputs.role.assumeRolePolicy ?? {
-    Version: "2012-10-17",
-    Statement: [
-      {
-        Effect: "Allow",
-        Principal: { Service: "ec2.amazonaws.com" },
-        Action: "sts:AssumeRole",
-      },
-    ],
-  };
-
-const role = await IamRole(infra.id("role"), {
-  roleName: inputs.role.name,
-  assumeRolePolicy,
-  description: `EC2 role for ${inputs.role.name}`,
-  tags: inputs.role.tags,
-  managedPolicyArns: inputs.role.managedPolicyArns,
-  policies: (inputs.role.inlinePolicies ?? []).map((policy) => ({
-    policyName: policy.name,
-    policyDocument: policy.document,
-  })),
-});
-
-const profileName =
-  inputs.instanceProfile?.name ?? `${inputs.role.name}-profile`;
-
-const instanceProfile = await IamInstanceProfile(infra.id("instance-profile"), {
-  name: profileName,
-  roleName: role.roleName,
-  tags: inputs.instanceProfile?.tags,
-});
-
-export default {
-  roleArn: role.arn,
-  roleName: role.roleName,
-  instanceProfileArn: instanceProfile.arn,
-  instanceProfileName: instanceProfile.name,
+const EC2_ASSUME_ROLE_POLICY: PolicyDocument = {
+  Version: "2012-10-17",
+  Statement: [
+    {
+      Effect: "Allow",
+      Principal: { Service: "ec2.amazonaws.com" },
+      Action: ["sts:AssumeRole"],
+    },
+  ],
 };
+
+export default Effect.gen(function* () {
+  const inputs = yield* infra.inputs<AwsIamInputs>();
+
+  const role = yield* AWS.IAM.Role(infra.id("role"), {
+    roleName: inputs.role.name,
+    assumeRolePolicyDocument: inputs.role.assumeRolePolicy ?? EC2_ASSUME_ROLE_POLICY,
+    description: `EC2 role for ${inputs.role.name}`,
+    managedPolicyArns: inputs.role.managedPolicyArns ?? [],
+    inlinePolicies: Object.fromEntries(
+      (inputs.role.inlinePolicies ?? []).map((policy) => [policy.name, policy.document]),
+    ),
+    tags: inputs.role.tags,
+  });
+
+  const instanceProfile = yield* AWS.IAM.InstanceProfile(infra.id("instance-profile"), {
+    instanceProfileName: inputs.instanceProfile?.name ?? `${inputs.role.name}-profile`,
+    roleName: role.roleName,
+    tags: inputs.instanceProfile?.tags,
+  });
+
+  return {
+    roleArn: role.roleArn,
+    roleName: role.roleName,
+    instanceProfileArn: instanceProfile.instanceProfileArn,
+    instanceProfileName: instanceProfile.instanceProfileName,
+  };
+});

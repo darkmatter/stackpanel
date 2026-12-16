@@ -135,9 +135,8 @@ in
           inherit (cfg.instance-profile) tags;
         };
       };
-      dependencies = {
-        "@aws-sdk/client-iam" = "^3.953.0";
-      };
+      # @alchemy.run/aws is an infra package default.
+      dependencies = { };
       outputs =
         let
           mkOutput = key: desc: {
