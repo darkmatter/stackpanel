@@ -8,9 +8,9 @@ Start with a flake and a module. The module receives the project's `pkgs`, `conf
 
 ## Core vs. Extractable Module
 
-Before adding a feature, decide whether it belongs in Stackpanel core or in an extractable module / plugin:
+Before adding a feature, decide whether it belongs in Stackpanel core or in an extractable flake-native module / plugin (ADR-0009, ADR-0013):
 
-| Test | Belongs in **Core** | Belongs in an **Extractable Module / Plugin (ADR-0009)** |
+| Test | Belongs in **Core** | Belongs in an **Extractable Module / Plugin (ADR-0013)** |
 |---|---|---|
 | **Needs Go CLI, RPC, or Nix eval plumbing?** | Yes — defines the extension contract (`hooks`, `files.entries`, `doctor`, `appBuildProviders`, `lazyNamespaces`). | No — only consumes core extension points. |
 | **Applies to every Stackpanel project?** | Yes — cross-cutting invariants (purity, `.stack/` layout, secrets, ports, `isGlobalEval`). | No — tied to one language, package manager, bundler, or cloud (`bun`/`bun2nix`, `go`/`gomod2nix`, `rust`, `alchemy`). |
