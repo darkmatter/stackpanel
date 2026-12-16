@@ -165,4 +165,8 @@ positiveTests
   inherit pkgs;
   lib = moduleLib;
 })
+++ (import ./gradient.nix {
+  inherit pkgs;
+  lib = moduleLib;
+})
 ++ (import ../../integrations/containers/provider-tests.nix { inherit lib pkgs inputs; })

@@ -1,7 +1,7 @@
 # ==============================================================================
 # binary-cache.nix
 #
-# Binary cache module - configure Cachix for development shells.
+# Binary cache integration for development shells.
 #
 # Options + implementation colocated in a single self-contained module.
 # ==============================================================================
@@ -14,6 +14,7 @@
 let
   cfg = config.stackpanel.binary-cache;
   cachixCfg = cfg.cachix;
+  gradient = cfg.gradient;
   tokenPathValue = if cachixCfg.token-path == null then "" else toString cachixCfg.token-path;
 in
 {
@@ -22,6 +23,43 @@ in
     enable = lib.mkEnableOption ''
       binary cache integration for faster Nix builds in devshell and CI.
     '';
+
+    gradient = {
+      enable = lib.mkEnableOption "Gradient binary cache integration";
+
+      server = lib.mkOption {
+        type = lib.types.str;
+        default = "";
+        apply = server: builtins.head (builtins.split "/+$" server);
+        example = "https://gradient.darkmatter.io";
+        description = "Gradient server base URL.";
+      };
+
+      cache = lib.mkOption {
+        type = lib.types.str;
+        default = "";
+        example = "main";
+        description = "Gradient cache name (the path segment in `<server>/cache/<cache>`).";
+      };
+
+      cacheUrl = lib.mkOption {
+        type = lib.types.str;
+        readOnly = true;
+        default =
+          if gradient.server != "" && gradient.cache != "" then
+            "${gradient.server}/cache/${gradient.cache}"
+          else
+            "";
+        description = "Derived Gradient binary cache substituter URL.";
+      };
+
+      public-key = lib.mkOption {
+        type = lib.types.str;
+        default = "";
+        example = "gradient.darkmatter.io-main:...";
+        description = "Trusted public key for verifying Gradient cache signatures.";
+      };
+    };
 
     cachix = {
       enable = lib.mkEnableOption ''
@@ -57,20 +95,47 @@ in
   config = lib.mkIf cfg.enable {
     stackpanel.devshell.packages = lib.mkIf cachixCfg.enable [ pkgs.cachix ];
 
-    stackpanel.devshell.hooks.before = lib.mkAfter [
-      ''
-        if [[ "${lib.boolToString cachixCfg.enable}" == "true" ]]; then
-          if [[ -n "${cachixCfg.cache}" ]]; then
-            export CACHIX_CACHE_NAME="${cachixCfg.cache}"
-          fi
+    stackpanel.devshell.hooks.before = lib.mkAfter (
+      [
+        ''
+          if [[ "${lib.boolToString cachixCfg.enable}" == "true" ]]; then
+            if [[ -n "${cachixCfg.cache}" ]]; then
+              export CACHIX_CACHE_NAME="${cachixCfg.cache}"
+            fi
 
-          if [[ -n "${tokenPathValue}" ]]; then
-            if [[ -f "${tokenPathValue}" ]]; then
-              export CACHIX_AUTH_TOKEN="$(cat "${tokenPathValue}")"
+            if [[ -n "${tokenPathValue}" ]]; then
+              if [[ -f "${tokenPathValue}" ]]; then
+                export CACHIX_AUTH_TOKEN="$(cat "${tokenPathValue}")"
+              fi
             fi
           fi
-        fi
-      ''
-    ];
+        ''
+      ]
+      ++ lib.optional gradient.enable (
+        let
+          nixSettings =
+            lib.optional (gradient.cacheUrl != "") "extra-substituters = ${gradient.cacheUrl}"
+            ++ lib.optional (gradient.public-key != "") "extra-trusted-public-keys = ${gradient.public-key}";
+        in
+        lib.concatStringsSep "\n" (
+          lib.mapAttrsToList (name: value: "export ${name}=${lib.escapeShellArg value}") (
+            lib.filterAttrs (_: value: value != "") {
+              GRADIENT_SERVER = gradient.server;
+              GRADIENT_CACHE = gradient.cache;
+              GRADIENT_CACHE_URL = gradient.cacheUrl;
+              GRADIENT_PUBLIC_KEY = gradient.public-key;
+            }
+          )
+        )
+        + lib.optionalString (nixSettings != [ ]) ''
+
+          case ''${NIX_CONFIG-} in
+            ""|*$'\n') ;;
+            *) NIX_CONFIG+=$'\n' ;;
+          esac
+          export NIX_CONFIG+=${lib.escapeShellArg (lib.concatStringsSep "\n" nixSettings)}
+        ''
+      )
+    );
   };
 }
