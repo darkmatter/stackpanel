@@ -2,9 +2,9 @@
 
 ## Web and docs previews
 
-Both GitHub Actions deployments use the Alchemy stack in the app directory and the `pr-<number>` stage. They store preview resource IDs in the same Cloudflare state service used by staging and production, so closing a PR can destroy the right resources. Local `dev` uses the filesystem instead.
+The `Deploy` workflow deploys the root `alchemy.run.ts` stack with the `pr-<number>` stage. Every stage, local `dev` included, stores its resource IDs in the account's shared Cloudflare state store (`Cloudflare.state()`), so closing a PR can destroy the right resources.
 
-The app's `--yes` approves its own resource plan, **not** changes to the shared state service. In CI, `selectStateBackend` disables Alchemy's automatic store provisioning for both deploy and destroy. If the store is missing or its protocol changes, update the workspace's Alchemy client and provider packages together or coordinate a separate store operation with the account owner. Do not reset the store or rotate its keys to repair a preview.
+The `alchemy-state-store` Worker is shared with other darkmatter repositories. When a deploy's Alchemy release speaks a newer state-store protocol than the store runs, Alchemy upgrades the store in place, and that is the intended path: keep every repository on the latest Alchemy release. When the store already runs a newer protocol than this workspace's Alchemy, Alchemy leaves the store untouched and the deploy stops before changing anything. To fix that, upgrade the workspace's `alchemy` and `@alchemy.run/*` packages together, with the Effect and Distilled versions that release requires. Do not reset the store or rotate its keys to repair a preview.
 
 ## Building Containers
 
