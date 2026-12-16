@@ -11,28 +11,23 @@ let
       result = builtins.tryEval value;
     in
     if result.success then result.value else null;
-  isSerializable =
-    value:
-    if builtins.isList value then
-      builtins.all isSerializable value
-    else if builtins.isAttrs value then
-      !(lib.isDerivation value || value ? _type || value ? __functor)
+  serializableValue = isDerivation: value:
+    if builtins.isAttrs value then
+      !(value ? _type || value ? __functor || isDerivation value)
     else
-      builtins.elem (builtins.typeOf value) [
-        "null"
-        "bool"
-        "int"
-        "float"
-        "string"
-        "path"
-      ];
+      builtins.elem (builtins.typeOf value) [ "null" "bool" "int" "float" "string" "path" ];
+  isSerializable = value:
+    if builtins.isList value then builtins.all isSerializable value else serializableValue lib.isDerivation value;
 
   # Generic (non-evaluated) Nix data: omit opaque/internal values. Check keys
   # before values, including in lists of records, so skipped thunks stay lazy.
   filterSerializableWithSkip =
     skip: value:
     let
-      visible = v: canAccess v && (builtins.isList v || isSerializable v);
+      # lib.isDerivation reads `.type`. If that key is private, recognize Nix
+      # derivations by attribute presence without inspecting their values.
+      isDerivation = if builtins.elem "type" skip then v: v ? drvPath && v ? outPath else lib.isDerivation;
+      visible = v: canAccess v && (builtins.isList v || serializableValue isDerivation v);
       walk =
         v:
         if builtins.isAttrs v then
@@ -66,6 +61,18 @@ let
     "envs"
   ];
   filterSerializableAttrs = filterSerializableWithSkip defaultSkipAttrs;
+
+  # Bare selectors retain their original root-only meaning. Recursive
+  # selectors match an attribute name, including at the root, not a path.
+  splitLazyNamespaces = selectors:
+    let
+      groups = lib.partition (lib.hasPrefix "**.") selectors;
+      nested = map (lib.removePrefix "**.") groups.right;
+    in { inherit nested; roots = groups.wrong ++ nested; };
+
+  filterRawConfig = selectors: cfg:
+    let keys = splitLazyNamespaces selectors; in
+    filterSerializableWithSkip (defaultSkipAttrs ++ keys.nested) (builtins.removeAttrs cfg keys.roots);
 
   serializePackage = pkg: {
     name = if builtins.isString pkg then pkg else pkg.pname or pkg.name or "unknown";
@@ -103,7 +110,7 @@ let
     let
       # Additional namespaces may be private/expensive. Even a built-in can
       # replace its public view with an explicit `serializable.<id>` projection.
-      cfg = builtins.removeAttrs input (input.lazyNamespaces or [ ]);
+      cfg = builtins.removeAttrs input (splitLazyNamespaces (input.lazyNamespaces or [ ])).roots;
       descriptors = outputDescriptors cfg;
       extra = lib.mapAttrs (
         id: value:
@@ -253,7 +260,8 @@ let
     input:
     let
       state = projectState input;
-      cfg = builtins.removeAttrs input (input.lazyNamespaces or [ ]);
+      lazyKeys = splitLazyNamespaces (input.lazyNamespaces or [ ]);
+      cfg = builtins.removeAttrs input lazyKeys.roots;
       # These are evaluated independently, either by Nix build/run or by the
       # metadata-only projection. Remove by key, *before* touching the value.
       skipRoots = [
@@ -293,16 +301,15 @@ let
         "panelsList"
         "serializable"
       ];
-      # Ignore build inputs without skipping unrelated user namespaces (e.g.
-      # an app named `go`). The private registry/tree is never recursively
-      # walked to decide which packages are present.
-      raw = filterSerializableWithSkip [
+      # Only explicitly recursive selectors apply inside app options and
+      # lists of records. Reject the key before inspecting its value.
+      raw = filterSerializableWithSkip (lazyKeys.nested ++ [
         "derivation"
         "drv"
         "runtimeInputs"
         "scriptPackage"
         "wrappedTooling"
-      ] (builtins.removeAttrs cfg skipRoots);
+      ]) (builtins.removeAttrs cfg skipRoots);
     in
     state.serializable
     // raw
@@ -332,7 +339,7 @@ let
   filterSerializable =
     value:
     if builtins.isAttrs value then
-      filterSerializableAttrs (builtins.removeAttrs value (value.lazyNamespaces or [ ]))
+      filterRawConfig (value.lazyNamespaces or [ ]) value
     else
       filterSerializableAttrs value;
 
@@ -359,6 +366,8 @@ in
     filterSerializable
     filterSerializableWithSkip
     filterSerializableAttrs
+    filterRawConfig
+    splitLazyNamespaces
     assertSerializable
     trySerialize
     safeAccess

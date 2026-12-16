@@ -15,10 +15,12 @@
 #   };
 #
 # appBuildProviders.bun.my-app supplies the package for `nix build .#my-app`.
-# Set stackpanel.bun.package to pin the runtime. The bundled installer can be
-# disabled with stackpanel.bun.install.enable = false, or restricted to the
-# local cache with install.offline = true. An active JavaScript pack installer
-# takes precedence, so the shell never installs twice.
+# Pin the runtime with stackpanel.bun.package. Set bunDeps to a bun2nix cache
+# or fetchBunDeps to its fetch arguments to use that cache on shell entry.
+# bunInstallFlags replaces all install arguments: include --frozen-lockfile,
+# --offline and --ignore-scripts to retain those cached shell defaults. Apps
+# can override all three options. Disable shell installs with install.enable = false;
+# an active JavaScript pack installer takes precedence.
 # ==============================================================================
 {
   ...

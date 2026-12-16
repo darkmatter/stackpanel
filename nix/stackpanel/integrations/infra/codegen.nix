@@ -44,26 +44,6 @@ let
     id: if modulePathIsDirectory id then "./modules/${id}/index.ts" else "./modules/${id}.ts";
 
   # ============================================================================
-  # Module bunDeps handling
-  #
-  # External flakes can provide pre-validated bunDeps. When provided,
-  # dependencies are already validated at the flake's eval time.
-  # ============================================================================
-
-  # Modules that provide their own bunDeps
-
-  # Modules without bunDeps (deps need runtime or package-level validation)
-  modulesWithoutBunDeps = lib.filterAttrs (_: mod: mod.bunDeps == null) cfg.modules;
-
-  # All module bunDeps as a list
-
-  # Check if all modules provide bunDeps (fully validated at flake level)
-  allModulesHaveBunDeps =
-    builtins.length (builtins.attrNames modulesWithoutBunDeps) == 0 && builtins.length moduleIds > 0;
-
-  # Check if any module provides bunDeps
-
-  # ============================================================================
   # Inputs JSON (written to state dir, read by Infra class at runtime)
   # ============================================================================
   storageBackendConfig =
@@ -1049,8 +1029,7 @@ let
     stackpanel.motd.features = [
       "Infrastructure (${cfg.framework})"
     ]
-    ++ lib.optional (cfg.storage-backend.type != "none") "Output sync (${cfg.storage-backend.type})"
-    ++ lib.optional (cfg.package.bun-nix != null || allModulesHaveBunDeps) "Deps validated (bun2nix)";
+    ++ lib.optional (cfg.storage-backend.type != "none") "Output sync (${cfg.storage-backend.type})";
 
     # ==========================================================================
     # Agent serialization
@@ -1083,6 +1062,7 @@ in
 {
   config = lib.mkMerge [
     {
+      stackpanel.lazyNamespaces = [ "**.bunDeps" "**.fetchBunDeps" ];
       stackpanel.modules.infra = {
         inherit (cfg) enable;
         enablePath = "infra.enable";

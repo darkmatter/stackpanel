@@ -34,7 +34,7 @@ lib.mkMerge [
       stackpanelFullConfig = spConfig;
       stackpanelPackages = allSerializedPackages;
       stackpanelOptions = stackpanelEval.options.stackpanel or { };
-      stackpanelRawConfig = serializeLib.filterSerializable loadedConfig;
+      stackpanelRawConfig = serializeLib.filterRawConfig spConfig.lazyNamespaces loadedConfig;
 
       # Speculative evaluation for `stack setup`: re-evaluate with the accepted
       # addon config mutations overlaid and return only what the reconciler

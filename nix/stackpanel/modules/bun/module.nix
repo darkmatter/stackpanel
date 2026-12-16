@@ -58,6 +58,46 @@ let
   # CLI workingDir accepts only project-relative paths without parent segments.
   needsWorkspaceCd = absoluteWorkspace || builtins.elem ".." (lib.splitString "/" workspaceDir);
   moduleEnabled = sp.enable && sp.modules.${meta.id}.enable;
+  repoRoot = self.outPath;
+  workspaceBunNixPath =
+    if absoluteWorkspace then
+      null
+    else if builtins.elem workspaceDir [ "." "" ] then
+      repoRoot + "/bun.nix"
+    else
+      repoRoot + "/${workspaceDir}/bun.nix";
+  defaultNixInstallFlags =
+    if pkgs.stdenv.hostPlatform.isDarwin then
+      [
+        "--linker=isolated"
+        "--backend=symlink"
+        "--frozen-lockfile"
+        "--offline"
+      ]
+    else
+      [
+        "--linker=isolated"
+        "--frozen-lockfile"
+        "--offline"
+      ];
+  bunNixExists = path: path != null && builtins.pathExists path;
+  resolveFetchArgs = defaultBunNix: rawArgs: rawArgs // { bunNix = rawArgs.bunNix or defaultBunNix; };
+  workspaceFetchArgs =
+    if sp.bun.fetchBunDeps == null then null else resolveFetchArgs workspaceBunNixPath sp.bun.fetchBunDeps;
+  workspaceBunDeps =
+    if sp.bun.bunDeps != null then
+      sp.bun.bunDeps
+    else if sp.bun.fetchBunDeps != null then
+      if bunNixExists workspaceFetchArgs.bunNix then
+        pkgs.bun2nix.fetchBunDeps workspaceFetchArgs
+      else
+        null
+    else
+      null;
+  defaultWorkspaceBunDeps = pkgs.bun2nix.fetchBunDeps { bunNix = repoRoot + "/bun.nix"; };
+  bunCacheDir = if workspaceBunDeps == null then null else "${workspaceBunDeps}/share/bun-cache";
+  missingBunNix =
+    sp.bun.bunDeps == null && workspaceFetchArgs != null && !bunNixExists workspaceFetchArgs.bunNix;
   binaryNameFor = name: bun: if bun.binaryName == null then name else bun.binaryName;
 
   # Share the same field definitions with the Studio runtime panel.
@@ -157,26 +197,34 @@ let
         else
           ''export PATH="${runtimePath}"'';
 
-      # bun install flags for the Nix sandbox:
-      #   --isolated   each package gets its own node_modules (avoids hoisting bugs)
-      #   --offline    no network (bun2nix.hook has already populated the cache)
-      #   --frozen-lockfile  fail if bun.lock would change (reproducibility guard)
-      # On macOS --backend=symlink is required because the default hardlink backend
-      # is not supported across the APFS volume boundary used by Nix sandboxing.
+      # An app cache replaces only this app's build; explicit app flags replace
+      # workspace flags, which replace the platform defaults.
       bunInstallFlags =
-        if pkgs.stdenv.hostPlatform.isDarwin then
-          [
-            "--linker=isolated"
-            "--backend=symlink"
-            "--frozen-lockfile"
-            "--offline"
-          ]
+        if bunCfg.bunInstallFlags != null then
+          bunCfg.bunInstallFlags
+        else if sp.bun.bunInstallFlags != null then
+          sp.bun.bunInstallFlags
         else
-          [
-            "--linker=isolated"
-            "--frozen-lockfile"
-            "--offline"
-          ];
+          defaultNixInstallFlags;
+      resolvedBunDeps =
+        if bunCfg.bunDeps != null then
+          bunCfg.bunDeps
+        else if bunCfg.fetchBunDeps != null then
+          pkgs.bun2nix.fetchBunDeps (resolveFetchArgs layout.bunNixPath bunCfg.fetchBunDeps)
+        else if !hasPerAppBunNix then
+          if sp.bun.bunDeps != null || sp.bun.fetchBunDeps != null then
+            if workspaceBunDeps != null then
+              workspaceBunDeps
+            else
+              throw "workspace bun.nix is missing; run 'bun2nix -o bun.nix' and 'git add bun.nix'"
+          else
+            defaultWorkspaceBunDeps
+        else if sp.bun.fetchBunDeps != null then
+          pkgs.bun2nix.fetchBunDeps (
+            (builtins.removeAttrs sp.bun.fetchBunDeps [ "bunNix" "overrides" ]) // { bunNix = layout.bunNixPath; }
+          )
+        else
+          pkgs.bun2nix.fetchBunDeps { bunNix = layout.bunNixPath; };
     in
     pkgs.stdenv.mkDerivation {
       pname = binaryName;
@@ -195,7 +243,7 @@ let
 
       # Pre-fetched dependency cache. fetchBunDeps reads bun.nix and creates a
       # symlink farm of all packages in the Nix store — no downloads at build time.
-      bunDeps = pkgs.bun2nix.fetchBunDeps { bunNix = layout.bunNixPath; };
+      bunDeps = resolvedBunDeps;
       inherit bunInstallFlags;
 
       # Skip lifecycle scripts (preinstall/postinstall/prepare) that the Nix
@@ -304,7 +352,7 @@ let
         # Ensures `bun install` is only run from inside the devshell.
         preinstall = "check-devshell";
         # Regenerates bun.nix after bun.lock changes so Nix builds stay in sync.
-        postinstall = "bun2nix";
+        postinstall = "bun2nix -o bun.nix";
         dev = devScript;
         build = bunCfg.buildPhase;
         start = bunCfg.startScript;
@@ -378,7 +426,24 @@ in
       default = true;
       description = "Install workspace dependencies on stack update and on shell entry when the lockfile or Bun version changes.";
     };
-    install.offline = lib.mkEnableOption "offline Bun installs (use only the local cache)";
+    bunDeps = lib.mkOption {
+      type = lib.types.nullOr lib.types.package;
+      default = null;
+      description = "Ready-made pkgs.bun2nix.fetchBunDeps cache used by workspace app builds and the shell installer. Evaluation must stay lazy: this option is not read by configuration serialization.";
+      example = lib.literalExpression "pkgs.bun2nix.fetchBunDeps { bunNix = ./bun.nix; }";
+    };
+    fetchBunDeps = lib.mkOption {
+      type = lib.types.nullOr (lib.types.attrsOf lib.types.anything);
+      default = null;
+      description = "Open argument set for pkgs.bun2nix.fetchBunDeps. If bunNix is omitted, the workspace bun.nix is used. Like bunDeps, it is not read by configuration serialization.";
+      example = lib.literalExpression "{ bunNix = ./bun.nix; useFakeNode = false; }";
+    };
+    bunInstallFlags = lib.mkOption {
+      type = lib.types.nullOr (lib.types.listOf lib.types.str);
+      default = null;
+      description = "Replaces all default 'bun install' arguments. To retain the cached shell installer's safeguards, include --frozen-lockfile, --offline and --ignore-scripts along with the desired linker/backend. A plain install defaults to --save-text-lockfile (Bun 1.2+) or --yarn.";
+      example = lib.literalExpression "[ \"--linker=isolated\" \"--offline\" ]";
+    };
   };
 
   # ===========================================================================
@@ -392,6 +457,7 @@ in
     # `app.bun` submodule regardless of whether any app has bun.enable = true.
     # The public fields are shared with the panel; runtimeInputs stays Nix-only.
     {
+      stackpanel.lazyNamespaces = [ "**.bunDeps" "**.fetchBunDeps" ];
       stackpanel.appRuntimes.${meta.id} = {
         label = meta.name;
         inherit (meta) icon;
@@ -427,6 +493,24 @@ in
             options.bun = lib.mkOption {
               type = lib.types.submodule {
                 options = lib.mapAttrs (_: spField.asOption) bunSchema.fields // {
+                  bunDeps = lib.mkOption {
+                    type = lib.types.nullOr lib.types.package;
+                    default = null;
+                    description = "This app's ready-made pkgs.bun2nix.fetchBunDeps cache. Overrides the workspace cache for this app build only.";
+                    example = lib.literalExpression "pkgs.bun2nix.fetchBunDeps { bunNix = ./bun.nix; }";
+                  };
+                  fetchBunDeps = lib.mkOption {
+                    type = lib.types.nullOr (lib.types.attrsOf lib.types.anything);
+                    default = null;
+                    description = "This app's open argument set for pkgs.bun2nix.fetchBunDeps. If bunNix is omitted, the app layout's bun.nix is used.";
+                    example = lib.literalExpression "{ bunNix = ./bun.nix; useFakeNode = false; }";
+                  };
+                  bunInstallFlags = lib.mkOption {
+                    type = lib.types.nullOr (lib.types.listOf lib.types.str);
+                    default = null;
+                    description = "This app's 'bun install' arguments. Overrides the workspace flags, which override the platform defaults.";
+                    example = lib.literalExpression "[ \"--linker=isolated\" \"--offline\" ]";
+                  };
                   # Nix-only package references for the generated runtime wrapper.
                   runtimeInputs = lib.mkOption {
                     type = lib.types.listOf lib.types.package;
@@ -491,7 +575,7 @@ in
         description = "Install workspace dependencies with Bun";
         workingDir = if needsWorkspaceCd || builtins.elem workspaceDir [ "." "" ] then null else workspaceDir;
         when.fileExists = lib.optional (!needsWorkspaceCd) "package.json";
-        runtimeInputs = [ bunPkg pkgs.bun2nix pkgs.coreutils ];
+        runtimeInputs = [ bunPkg pkgs.bun2nix pkgs.diffutils pkgs.coreutils ];
         exec =
           let
             root = lib.optionalString (!absoluteWorkspace) ''"''${STACKPANEL_ROOT:-$PWD}"/'';
@@ -503,23 +587,24 @@ in
           ''
           + import ./install-script.nix {
             inherit pkgs lib bunPkg;
-            inherit (sp.bun) install;
             force = true;
+            cacheMode = "env";
             writeChecksum = !jsManagesInstall;
+            bunInstallFlags = sp.bun.bunInstallFlags;
+            syncBunNix = true;
           };
       };
 
-      stackpanel.devshell.hooks.main = lib.optional (!jsManagesInstall) (
-        import ./shell-hook.nix {
-          inherit
-            pkgs
-            lib
-            bunPkg
-            workspaceDir
-            ;
-          inherit (sp.bun) install;
-        }
-      );
+      stackpanel.devshell.hooks.main =
+        if jsManagesInstall && sp.bun.fetchBunDeps != null then
+          lib.warn "stackpanel.bun.fetchBunDeps is set, but the JavaScript pack also manages Bun installs. Disable languages.javascript.bun.install.enable so the Bun module's Nix-cached installer owns shell entry." (lib.mkAfter [ ])
+        else
+          lib.mkAfter (lib.optional (!jsManagesInstall) (import ./shell-hook.nix {
+            inherit pkgs lib bunPkg workspaceDir bunCacheDir missingBunNix;
+            inherit (sp.bun) install bunInstallFlags;
+            missingBunNixPath =
+              if workspaceFetchArgs.bunNix or null == null then "bun.nix" else toString workspaceFetchArgs.bunNix;
+          }));
 
       stackpanel.ide.vscode.settings-modules = lib.optional sp.ide.vscode.enable {
         config."bun.runtime" = "${bunPkg}/bin/bun";
@@ -627,6 +712,44 @@ in
           '';
           severity = "warning";
           timeout = 5;
+        };
+
+        bun-nix-in-sync = {
+          scope = "repo";
+          severity = "warning";
+          timeout = 15;
+          runtimeInputs = [ pkgs.bun2nix pkgs.diffutils pkgs.coreutils ];
+          description = "bun.nix is in sync with bun.lock";
+          script =
+            let
+              workspace =
+                if lib.hasPrefix "/" workspaceDir then
+                  lib.escapeShellArg workspaceDir
+                else
+                  ''"''${STACKPANEL_ROOT:-$PWD}"/${lib.escapeShellArg workspaceDir}'';
+            in
+            ''
+              workspace=${workspace}
+              cd -- "$workspace"
+              if [[ ! -f bun.lock ]]; then
+                echo "bun.lock does not exist; bun.nix cannot be checked." >&2
+                exit 1
+              fi
+              if [[ ! -f bun.nix ]]; then
+                echo "bun.nix does not exist; run 'bun2nix -o bun.nix' and 'git add bun.nix', then 'direnv reload' or re-enter the devshell." >&2
+                exit 1
+              fi
+              tmp=$(mktemp)
+              trap '${pkgs.coreutils}/bin/rm -f "$tmp"' EXIT
+              if ! bun2nix -o "$tmp"; then
+                echo "bun2nix could not regenerate bun.nix from bun.lock; bun.nix may be out of sync." >&2
+                exit 1
+              fi
+              if ! cmp -s "$tmp" bun.nix; then
+                echo "bun.nix is out of sync with bun.lock; run 'stack update' or 'bun2nix -o bun.nix', add bun.nix to git and reload the devshell ('direnv reload') to use the updated cache." >&2
+                exit 1
+              fi
+            '';
         };
 
         lockfile-exists = {

@@ -13,11 +13,8 @@ let
   # `nix eval --impure -f nix/stackpanel/modules/bun.test.nix`, so impurity is
   # acceptable here; production evaluation does not load this file.
   flake = builtins.getFlake (toString ../../..); # @impure
-  schema = import ./bun/schema.nix {
-    lib = flake.inputs.nixpkgs.lib // {
-      stackpanel = flake.lib;
-    };
-  };
+  lib = import ../../flake/module-lib.nix flake.inputs.nixpkgs.lib;
+  schema = import ./bun/schema.nix { inherit lib; };
   inherit (builtins) currentSystem; # @impure
   webPkg = flake.packages.${currentSystem}.web;
   installPhase = webPkg.drvAttrs.installPhase or "";
@@ -66,12 +63,87 @@ let
     postPatch = webPkg.drvAttrs.postPatch or "";
   };
 
+  # Use two small real lockfiles from the pinned bun2nix templates, not the
+  # repository's full cache. Comparing drvPaths does not build or fetch them.
+  pkgs = import flake.inputs.nixpkgs { system = currentSystem; overlays = flake.lib.requiredOverlays; };
+  templates = flake.inputs.bun2nix.outPath + "/templates";
+  workspaceArgs = {
+    bunNix = templates + "/catalog/bun.nix";
+    useFakeNode = false;
+    # Present only in the catalog lock: invalid if forwarded to the default app.
+    overrides."is-odd@3.0.1" = source: source;
+  };
+  appArgs.bunNix = templates + "/default/bun.nix";
+  cache = pkgs.bun2nix.fetchBunDeps;
+  workspaceCache = cache workspaceArgs;
+  appCache = cache appArgs;
+  evaluate = extra: (lib.evalModules {
+    specialArgs = {
+      inherit lib pkgs;
+      inputs = { };
+      self.outPath = templates;
+      localFlake = null;
+      isGlobalEval = false;
+    };
+    modules = [
+      ../.
+      {
+        stackpanel.apps = {
+          first = { path = "catalog/packages/app"; bun.enable = true; };
+          second = { path = "catalog/packages/lib"; bun.enable = true; };
+          independent = { path = "default"; bun.enable = true; };
+        };
+      }
+      { stackpanel = extra; }
+    ];
+  }).config.stackpanel;
+  tuned = evaluate {
+    bun = { fetchBunDeps = workspaceArgs; bunInstallFlags = [ "--ignore-scripts" ]; };
+    apps.second.bun.bunInstallFlags = [ ];
+  };
+  shared = tuned.appBuildProviders.bun;
+  withOverrides = (evaluate {
+    bun.bunDeps = workspaceCache;
+    apps.first.bun.bunDeps = appCache;
+    apps.second.bun.fetchBunDeps = appArgs // { patchShebangs = false; };
+  }).appBuildProviders.bun;
+  defaults = (evaluate { }).appBuildProviders.bun.first;
+  manifestOps = tuned.files.entries."catalog/packages/app/package.json".ops;
+
   allTests = [
     testOutputDirField
     testUsesHookBackedDerivation
     testInstallPhaseOnlyCopiesBuildOutput
     testInstallRunsOfflineFromLockfile
     testWorkspaceLifecycleScriptsAreStripped
+    {
+      name = "workspace-layout-apps-share-the-selected-cache";
+      passed = shared.first.bunDeps.drvPath == workspaceCache.drvPath
+        && shared.first.bunDeps.drvPath == shared.second.bunDeps.drvPath;
+    }
+    {
+      name = "app-cache-and-app-fetch-override-a-workspace-cache";
+      passed = withOverrides.first.bunDeps.drvPath == appCache.drvPath
+        && withOverrides.second.bunDeps.drvPath == (cache (appArgs // { patchShebangs = false; })).drvPath
+        && appCache.drvPath != workspaceCache.drvPath;
+    }
+    {
+      name = "app-local-lock-inherits-fetch-flags-but-not-workspace-lock-or-overrides";
+      passed = shared.independent.bunDeps.drvPath == (cache (appArgs // { useFakeNode = false; })).drvPath
+        && shared.independent.bunDeps.drvPath != appCache.drvPath;
+    }
+    {
+      name = "install-flags-replace-platform-then-workspace-defaults-even-when-empty";
+      passed = defaults.bunInstallFlags == ([ "--linker=isolated" ]
+        ++ lib.optional pkgs.stdenv.hostPlatform.isDarwin "--backend=symlink"
+        ++ [ "--frozen-lockfile" "--offline" ])
+        && shared.first.bunInstallFlags == [ "--ignore-scripts" ] && shared.second.bunInstallFlags == [ ];
+    }
+    {
+      name = "generated-manifest-regenerates-bun-nix-on-postinstall";
+      passed = builtins.any (op: op.op == "set" && op.path == [ "scripts" "postinstall" ]
+        && op.value == "bun2nix -o bun.nix") manifestOps;
+    }
   ];
 
   passedTests = builtins.filter (t: t.passed) allTests;
