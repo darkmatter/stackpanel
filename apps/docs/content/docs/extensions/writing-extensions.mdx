@@ -6,6 +6,29 @@ icon: puzzle
 
 Start with a flake and a module. The module receives the project's `pkgs`, `config`, and `lib.stackpanel`; it does not import any files from Stackpanel's source tree.
 
+## Core vs. Extractable Module
+
+Before adding a feature, decide whether it belongs in Stackpanel core or in an extractable flake-native module / plugin (ADR-0009, ADR-0013):
+
+| Test | Belongs in **Core** | Belongs in an **Extractable Module / Plugin (ADR-0013)** |
+|---|---|---|
+| **Needs Go CLI, RPC, or Nix eval plumbing?** | Yes — defines the extension contract (`hooks`, `files.entries`, `doctor`, `appBuildProviders`, `lazyNamespaces`). | No — only consumes core extension points. |
+| **Applies to every Stackpanel project?** | Yes — cross-cutting invariants (purity, `.stack/` layout, secrets, ports, `isGlobalEval`). | No — tied to one language, package manager, bundler, or cloud (`bun`/`bun2nix`, `go`/`gomod2nix`, `rust`, `alchemy`). |
+| **Brings external flake inputs or upstream patches?** | Avoid — core `flake.lock` should not carry ecosystem pins. | Yes — plugin owns its own `flake.lock` and updates independently. |
+| **Churn & failure blast radius** | Changes rarely; strictly versioned contracts. | Tracks fast-moving upstream tools (e.g., Bun lockfile format bumps). |
+
+### Zero-core-coupling rule
+
+When incubating a module in-tree under `nix/stackpanel/modules/<name>/`, keep it extractable without core changes:
+
+1. Import only public `options.stackpanel.*` and `lib.stackpanel` (no `nix/stackpanel/core/` internals).
+2. Keep zero hardcoded module names or option keys in `serialize.nix`, `cli.nix`, `mkModule.nix`, or `apps/stackpanel-go`.
+3. Whenever a module needs a new core capability (such as `stackpanel.hooks` or `stackpanel.lazyNamespaces`), promote the generic extension point into core instead of special-casing the module.
+
+For example, `stackpanel.hooks` belongs in core because it defines a Go CLI extension contract, while `bun` / `bun2nix` belongs in an extractable module that consumes `hooks`, `appBuildProviders`, `doctor`, `devshell.hooks`, and `lazyNamespaces` (using bare names like `"go"` to skip top-level roots, or `"**.<key>"` such as `"**.bunDeps"` and `"**.fetchBunDeps"` to skip `<key>` at any depth before serialization forces it).
+
+## Create a module
+
 To start with editor support, run these commands in an empty directory with flake-enabled Nix:
 
 ```sh

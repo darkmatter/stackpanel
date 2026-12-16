@@ -4,6 +4,8 @@
   inputs,
 }:
 let
+  serialize = import ../../../lib/serialize.nix { inherit lib; };
+  lazyKeys = serialize.splitLazyNamespaces (cfg.lazyNamespaces or [ ]);
   # A configurable namespace may contain build outputs or secret stores;
   # publish only settings declared by the UI schema.
   settingsFor =
@@ -26,14 +28,15 @@ let
           )
         else
           value;
-      settings = lib.attrByPath (lib.splitString "." mod.configPath) { } cfg;
+      path = lib.splitString "." mod.configPath;
+      settings = lib.attrByPath path { } cfg;
     in
-    if (schema.properties or { }) == { } then
+    if (schema.properties or { }) == { }
+      || builtins.elem (builtins.head path) lazyKeys.roots
+      || lib.any (key: builtins.elem key lazyKeys.nested) path then
       { }
     else
-      (import ../../../lib/serialize.nix { inherit lib; }).filterSerializableWithSkip [ ] (
-        project schema settings
-      );
+      serialize.filterSerializableWithSkip lazyKeys.nested (project schema settings);
 
   # A lib.getExe store path carries its producing derivation in its string
   # context. Preserve that reference for on-demand realization by the agent.

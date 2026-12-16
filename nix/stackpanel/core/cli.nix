@@ -179,6 +179,7 @@ let
     }) missingFlakeInputs;
 
     healthchecks = publicState.healthchecksList;
+    hooks = publicState.hooksList;
 
     # Runtime/repo checks need execution details. For build checks, cache
     # only the flake check name: even asking for drvPath instantiates the

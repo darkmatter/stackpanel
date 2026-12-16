@@ -429,11 +429,12 @@
       type = lib.types.listOf lib.types.str;
       default = [ ];
       description = ''
-        Top-level stackpanel option names that must never be traversed by the
-        JSON serializer. Use this for build registries and opaque Nix data;
-        publish the displayable subset separately under serializable.<id>.
+        Stackpanel options that the JSON serializer must not traverse or force.
+        A bare name skips only that top-level option. Use `**.<key>` to skip an
+        attribute with that name at any depth, including the root and records
+        in lists. Publish displayable metadata separately under serializable.<id>.
       '';
-      example = [ "myBuilds" ];
+      example = [ "myBuilds" "**.builderArgs" ];
     };
 
     moduleOutputs = lib.mkOption {

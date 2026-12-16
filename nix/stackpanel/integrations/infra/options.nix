@@ -18,6 +18,19 @@
 let
   cfg = config.stackpanel.infra;
 
+  bunDeps = lib.mkOption {
+    type = lib.types.nullOr lib.types.package;
+    default = null;
+    description = "Nix pass-through for infra package or module builders: a pre-fetched bun2nix dependency cache. Neither the MOTD nor JSON serialization evaluates it.";
+    example = lib.literalExpression "pkgs.bun2nix.fetchBunDeps { bunNix = ./bun.nix; }";
+  };
+  fetchBunDeps = lib.mkOption {
+    type = lib.types.nullOr (lib.types.attrsOf lib.types.anything);
+    default = null;
+    description = "Nix pass-through reserved for infra package or module builders: arguments for pkgs.bun2nix.fetchBunDeps. Neither the MOTD nor JSON serialization evaluates them.";
+    example = lib.literalExpression "{ bunNix = ./bun.nix; useFakeNode = false; }";
+  };
+
   # ============================================================================
   # Alchemy peer dependency mapping
   #
@@ -102,33 +115,11 @@ let
         description = ''
           NPM dependencies this module requires.
           Merged into the infra package.json dependencies.
-
-          For external flake modules, prefer providing bunDeps instead
-          for pre-validated, reproducible dependencies.
         '';
         example = { "@alchemy.run/neon" = "2.0.0-beta.88"; };
       };
 
-      bunDeps = lib.mkOption {
-        type = lib.types.nullOr lib.types.package;
-        default = null;
-        description = ''
-          Pre-fetched Bun dependency cache from bun2nix.fetchBunDeps.
-
-          External flakes should provide this for reproducible builds.
-          When provided, these deps are validated at Nix eval time and
-          merged with other modules' deps.
-
-          Example (in a flake providing an infra module):
-            bunDeps = bun2nix.fetchBunDeps {
-              bunNix = ./bun.nix;
-            };
-
-          The flake should also ship package.json, bun.lock, and bun.nix
-          alongside the module.
-        '';
-        example = null;
-      };
+      inherit bunDeps fetchBunDeps;
 
       outputs = lib.mkOption {
         type = lib.types.attrsOf outputDeclType;
@@ -296,26 +287,7 @@ in
         example = { "@alchemy.run/docker" = "2.0.0-beta.88"; };
       };
 
-      bun-nix = lib.mkOption {
-        type = lib.types.nullOr lib.types.path;
-        default = null;
-        description = ''
-          Path to a bun.nix file for the infra package.
-
-          When provided, dependencies are validated at Nix evaluation time
-          via bun2nix.fetchBunDeps, catching invalid versions and missing
-          peer dependencies before runtime.
-
-          Bootstrapping workflow:
-            1. Enter devshell: nix develop
-            2. Generate lock file: cd ${cfg.output-dir} && bun2nix
-            3. Set this option: bun-nix = ./${cfg.output-dir}/bun.nix;
-            4. Re-enter devshell to enable validation
-
-          See: https://nix-community.github.io/bun2nix/building-packages/fetchBunDeps.html
-        '';
-        example = lib.literalExpression "./packages/gen/infra/bun.nix";
-      };
+      inherit bunDeps fetchBunDeps;
     };
 
     # ==========================================================================

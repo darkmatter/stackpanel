@@ -43,6 +43,7 @@ let
         removeAttrs sp [
           "devshell"
           "scripts"
+          "hooks"
           "modulePackages"
           "packages"
           "outputs"

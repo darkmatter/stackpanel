@@ -36,3 +36,5 @@ rather than editing history.
 - [0009 — Module distribution is flake-native; Studio extensions use declared capabilities](./0009-modules-are-flake-inputs.md)
 - [0010 — Module UI uses a shared component catalog](./0010-module-ui-component-catalog.md)
 - [0011 — Nix widget options come from the Studio catalog](./0011-nix-widget-options.md)
+- [0012 — Modules hook into mutating CLI commands](./0012-module-command-hooks.md)
+- [0013 — Core vs. extractable modules](./0013-core-vs-extractable-modules.md)
