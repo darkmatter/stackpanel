@@ -116,6 +116,11 @@ in
     expected = true;
   }
   {
+    name = "flakeOptionsExpr: uses git+file:// for git checkouts to avoid copying node_modules";
+    actual = lib.hasInfix "git+file://" external.flakeOptionsExpr;
+    expected = true;
+  }
+  {
     name = "optionsExpr: falls back to flakeOptionsExpr without local root or self";
     actual = external.optionsExpr == external.flakeOptionsExpr;
     expected = true;
