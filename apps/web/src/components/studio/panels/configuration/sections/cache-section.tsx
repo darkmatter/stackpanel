@@ -27,6 +27,17 @@ export function CacheSection({ config }: CacheSectionProps) {
         </CardTitle>
       </CardHeader>
       <CardContent className="space-y-4">
+        {config.cacheError && (
+          <div className="flex items-center justify-between gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+              <p>Failed to load binary cache settings. Saving is disabled until loaded.</p>
+            </div>
+            <Button size="sm" variant="outline" onClick={config.retryCache}>
+              Retry
+            </Button>
+          </div>
+        )}
         {!config.secretsEnabled && (
           <div className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-600 dark:text-amber-400">
             <AlertTriangle className="mt-0.5 h-4 w-4" />

@@ -51,7 +51,7 @@ export type BinaryCacheData = {
   cachix?: {
     enable?: boolean;
     cache?: string;
-    "token-path"?: string;
+    token_path?: string;
   };
   gradient?: {
     enable?: boolean;

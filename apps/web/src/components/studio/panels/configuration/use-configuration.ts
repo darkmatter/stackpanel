@@ -103,6 +103,8 @@ export interface UseConfigurationResult {
   gradientPublicKey: string;
   setGradientPublicKey: (value: string) => void;
   cacheLoaded: boolean;
+  cacheError: boolean;
+  retryCache: () => Promise<void>;
   savingCache: boolean;
   saveCache: () => Promise<void>;
 
@@ -148,6 +150,7 @@ export function useConfiguration(): UseConfigurationResult {
     isFetched: cacheFetched,
     isError: cacheError,
     mutate: setCache,
+    refetch: refetchCache,
   } = useNixData<BinaryCacheData>("binary-cache");
 
   // Extract config values
@@ -332,7 +335,7 @@ export function useConfiguration(): UseConfigurationResult {
     setCacheEnabled(cacheData?.enable ?? false);
     setCachixEnabled(cacheData?.cachix?.enable ?? false);
     setCachixCache(cacheData?.cachix?.cache ?? "");
-    setCachixTokenPath(cacheData?.cachix?.["token-path"] ?? "");
+    setCachixTokenPath(cacheData?.cachix?.token_path ?? "");
     const gradient = cacheData?.gradient;
     setGradientEnabled(gradient?.enable ?? false);
     setGradientServer(gradient?.server ?? "");
@@ -578,6 +581,10 @@ export function useConfiguration(): UseConfigurationResult {
     zedOutputMode,
   ]);
 
+  const retryCache = useCallback(async () => {
+    await refetchCache();
+  }, [refetchCache]);
+
   const saveCache = useCallback(async () => {
     if (savingCache || !cacheLoaded) return;
     setSavingCache(true);
@@ -599,7 +606,7 @@ export function useConfiguration(): UseConfigurationResult {
           ...cacheData?.cachix,
           enable: cachixEnabled,
           cache: optionalValue(cachixCache),
-          "token-path": optionalValue(cachixTokenPath),
+          token_path: optionalValue(cachixTokenPath),
         },
       };
 
@@ -720,6 +727,8 @@ export function useConfiguration(): UseConfigurationResult {
     gradientPublicKey,
     setGradientPublicKey,
     cacheLoaded,
+    cacheError,
+    retryCache,
     savingCache,
     saveCache,
 
