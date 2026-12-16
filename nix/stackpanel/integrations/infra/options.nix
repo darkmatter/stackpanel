@@ -86,7 +86,8 @@ let
         default = { };
         description = ''
           Configuration values passed to the module at runtime.
-          Serialized to JSON in .stack/state/infra-inputs.json.
+          Serialized to JSON in infra-inputs.json in the state directory
+          (stackpanel.dirs.state).
           Values matching ENC[age,...] are decrypted at runtime.
         '';
         example = {

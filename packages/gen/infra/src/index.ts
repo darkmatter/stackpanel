@@ -40,9 +40,11 @@ export interface ProjectConfig {
   readonly storageBackend: StorageBackend;
   readonly keyFormat: string;
   readonly projectName: string;
+  /** The inputs JSON Nix writes, relative to the project root. */
+  readonly inputsFile: string;
 }
 
-export const PROJECT_CONFIG: ProjectConfig = {"keyFormat":"$module-$key","projectName":"stackpanel","storageBackend":{"filePath":".stack/secrets/vars/dev.sops.yaml","group":"dev","type":"sops"}};
+export const PROJECT_CONFIG: ProjectConfig = {"inputsFile":".stack/profile/infra-inputs.json","keyFormat":"$module-$key","projectName":"stackpanel","storageBackend":{"filePath":".stack/secrets/vars/dev.sops.yaml","group":"dev","type":"sops"}};
 
 // =============================================================================
 // Errors
@@ -169,15 +171,15 @@ export const deepMerge = (base: unknown, overrides: unknown): unknown => {
 
 /**
  * Read the inputs JSON written by Nix: `STACKPANEL_INFRA_INPUTS` (a path,
- * relative to the project root unless absolute), else
- * `.stack/state/infra-inputs.json`. A missing file yields empty inputs.
+ * relative to the project root unless absolute), else the file codegen
+ * writes (`PROJECT_CONFIG.inputsFile`). A missing file yields empty inputs.
  */
 const loadAllInputs = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const root = yield* projectRoot;
   const relPath = yield* Config.String("STACKPANEL_INFRA_INPUTS").pipe(
-    Config.withDefault(".stack/state/infra-inputs.json"),
+    Config.withDefault(PROJECT_CONFIG.inputsFile),
   );
   const inputsPath = path.resolve(root, relPath);
   const raw = yield* fs.readFileString(inputsPath).pipe(Effect.option);

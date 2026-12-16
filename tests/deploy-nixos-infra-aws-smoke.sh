@@ -61,6 +61,10 @@ if [[ "${STACKPANEL_INFRA_INPUTS:-}" != *".stack/profile/infra-inputs.json" ]]; 
   echo "missing STACKPANEL_INFRA_INPUTS" >&2
   exit 1
 fi
+if [[ "$*" != "run --cwd "*"/packages/gen/infra alchemy:deploy --stage staging --adopt" ]]; then
+  echo "unexpected bun invocation: $*" >&2
+  exit 1
+fi
 exit 0
 EOF
 
@@ -68,7 +72,7 @@ chmod +x "$PROJECT_ROOT/bin/with-aws" "$PROJECT_ROOT/bin/sops" "$PROJECT_ROOT/bi
 
 PATH="$PROJECT_ROOT/bin:$PATH" \
 STAGE="staging" \
-bash "$HELPER" "$PROJECT_ROOT" "web"
+bash "$HELPER" "$PROJECT_ROOT" "web" --adopt
 
 cat > "$PROJECT_ROOT/bin/sops" <<'EOF'
 #!/usr/bin/env bash

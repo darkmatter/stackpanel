@@ -100,6 +100,9 @@ let
       storageBackend = storageBackendConfig;
       keyFormat = cfg.key-format;
       inherit projectName;
+      # Where this file is written, so the stack finds it without
+      # STACKPANEL_INFRA_INPUTS.
+      inputsFile = "${stateDir}/infra-inputs.json";
     };
   }
   // lib.mapAttrs (_id: mod: mod.inputs) cfg.modules;
