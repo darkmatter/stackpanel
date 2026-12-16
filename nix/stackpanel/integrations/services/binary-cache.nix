@@ -59,17 +59,6 @@ in
         example = "gradient.darkmatter.io-main:...";
         description = "Trusted public key for verifying Gradient cache signatures.";
       };
-
-      netrc-file = lib.mkOption {
-        type = lib.types.nullOr lib.types.str;
-        default = null;
-        example = "/etc/nix/netrc";
-        description = ''
-          Optional path to a netrc file for private Gradient caches
-          (`machine <host> login gradient password <api-key>`).
-          Passed to Nix via `netrc-file` in `NIX_CONFIG`; leave `null` for public caches.
-        '';
-      };
     };
 
     cachix = {
@@ -126,8 +115,7 @@ in
         let
           nixSettings =
             lib.optional (gradient.cacheUrl != "") "extra-substituters = ${gradient.cacheUrl}"
-            ++ lib.optional (gradient.public-key != "") "extra-trusted-public-keys = ${gradient.public-key}"
-            ++ lib.optional (gradient.netrc-file != null) "netrc-file = ${gradient.netrc-file}";
+            ++ lib.optional (gradient.public-key != "") "extra-trusted-public-keys = ${gradient.public-key}";
         in
         lib.concatStringsSep "\n" (
           lib.mapAttrsToList (name: value: "export ${name}=${lib.escapeShellArg value}") (

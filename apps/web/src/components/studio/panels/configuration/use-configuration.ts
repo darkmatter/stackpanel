@@ -102,8 +102,7 @@ export interface UseConfigurationResult {
   setGradientCache: (value: string) => void;
   gradientPublicKey: string;
   setGradientPublicKey: (value: string) => void;
-  gradientNetrcFile: string;
-  setGradientNetrcFile: (value: string) => void;
+  cacheLoaded: boolean;
   savingCache: boolean;
   saveCache: () => Promise<void>;
 
@@ -144,10 +143,12 @@ export function useConfiguration(): UseConfigurationResult {
   const { data: githubData, mutate: setGithub } = useNixData<string>("github", {
     initialData: "",
   });
-  const { data: cacheData, mutate: setCache } = useNixData<BinaryCacheData>(
-    "binary-cache",
-    { initialData: {} },
-  );
+  const {
+    data: cacheData,
+    isFetched: cacheFetched,
+    isError: cacheError,
+    mutate: setCache,
+  } = useNixData<BinaryCacheData>("binary-cache");
 
   // Extract config values
   const stackpanelConfig = useMemo(() => {
@@ -231,7 +232,7 @@ export function useConfiguration(): UseConfigurationResult {
   const [gradientServer, setGradientServer] = useState("");
   const [gradientCache, setGradientCache] = useState("");
   const [gradientPublicKey, setGradientPublicKey] = useState("");
-  const [gradientNetrcFile, setGradientNetrcFile] = useState("");
+  const [cacheLoaded, setCacheLoaded] = useState(false);
   const [savingCache, setSavingCache] = useState(false);
 
   // Derived values
@@ -325,7 +326,7 @@ export function useConfiguration(): UseConfigurationResult {
 
   useEffect(() => {
     if (cacheInitialized.current) return;
-    if (cacheData === null) return;
+    if (!cacheFetched || cacheError) return;
 
     cacheInitialized.current = true;
     setCacheEnabled(cacheData?.enable ?? false);
@@ -337,8 +338,8 @@ export function useConfiguration(): UseConfigurationResult {
     setGradientServer(gradient?.server ?? "");
     setGradientCache(gradient?.cache ?? "");
     setGradientPublicKey(gradient?.public_key ?? "");
-    setGradientNetrcFile(gradient?.netrc_file ?? "");
-  }, [cacheData]);
+    setCacheLoaded(true);
+  }, [cacheData, cacheFetched, cacheError]);
 
   // Fetch CA fingerprint from Step CA server
   const fetchFingerprint = useCallback(async () => {
@@ -578,33 +579,48 @@ export function useConfiguration(): UseConfigurationResult {
   ]);
 
   const saveCache = useCallback(async () => {
-    if (savingCache) return;
+    if (savingCache || !cacheLoaded) return;
     setSavingCache(true);
     try {
-      await setCache({
-        ...(cacheData ?? {}),
+      const nextGradientServer = optionalValue(gradientServer);
+      const nextGradientCache = optionalValue(gradientCache);
+      const nextGradientPublicKey = optionalValue(gradientPublicKey);
+      const includeGradient =
+        cacheData?.gradient !== undefined ||
+        gradientEnabled ||
+        nextGradientServer !== undefined ||
+        nextGradientCache !== undefined ||
+        nextGradientPublicKey !== undefined;
+
+      const payload: BinaryCacheData = {
+        ...cacheData,
         enable: cacheEnabled,
         cachix: {
-          ...(cacheData?.cachix ?? {}),
+          ...cacheData?.cachix,
           enable: cachixEnabled,
           cache: optionalValue(cachixCache),
           "token-path": optionalValue(cachixTokenPath),
         },
-        gradient: {
+      };
+
+      if (includeGradient) {
+        payload.gradient = {
           ...cacheData?.gradient,
           enable: gradientEnabled,
-          server: optionalValue(gradientServer),
-          cache: optionalValue(gradientCache),
-          public_key: optionalValue(gradientPublicKey),
-          netrc_file: optionalValue(gradientNetrcFile),
-        },
-      });
+          server: nextGradientServer,
+          cache: nextGradientCache,
+          public_key: nextGradientPublicKey,
+        };
+      }
+
+      await setCache(payload);
     } finally {
       setSavingCache(false);
     }
   }, [
     cacheData,
     cacheEnabled,
+    cacheLoaded,
     cachixCache,
     cachixEnabled,
     cachixTokenPath,
@@ -612,7 +628,6 @@ export function useConfiguration(): UseConfigurationResult {
     gradientServer,
     gradientCache,
     gradientPublicKey,
-    gradientNetrcFile,
     savingCache,
     setCache,
   ]);
@@ -704,8 +719,7 @@ export function useConfiguration(): UseConfigurationResult {
     setGradientCache,
     gradientPublicKey,
     setGradientPublicKey,
-    gradientNetrcFile,
-    setGradientNetrcFile,
+    cacheLoaded,
     savingCache,
     saveCache,
 

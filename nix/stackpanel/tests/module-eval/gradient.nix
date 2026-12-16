@@ -1,5 +1,5 @@
 # Gradient binary-cache integration: derived cache URL, NIX_CONFIG/env exports,
-# @gen/config serialization, and unknown-option rejection.
+# @gen/config serialization, and unknown-option rejection (including netrc-file).
 { lib, pkgs }:
 let
   evaluate =
@@ -31,7 +31,6 @@ let
         server = "https://gradient.darkmatter.io///";
         cache = "main";
         public-key = "gradient.darkmatter.io-main:AAAA";
-        netrc-file = "/etc/nix/netrc";
       };
     };
     stackpanel.codegen.config.enable = true;
@@ -39,19 +38,6 @@ let
   gradientCfg = enabled.binary-cache.gradient;
   hookText = builtins.concatStringsSep "\n" (enabled.devshell.hooks.before or [ ]);
   configText = enabled.files.entries."packages/gen/config/src/config.ts".text;
-
-  publicOnly = evaluate {
-    stackpanel.binary-cache = {
-      enable = true;
-      gradient = {
-        enable = true;
-        server = "https://public.gradient.ci";
-        cache = "main";
-        public-key = "public.gradient.ci-main:BBBB";
-      };
-    };
-  };
-  publicHookText = builtins.concatStringsSep "\n" (publicOnly.devshell.hooks.before or [ ]);
 
   disabled = evaluate {
     stackpanel.binary-cache = {
@@ -102,12 +88,8 @@ in
     (lib.hasInfix "extra-trusted-public-keys = gradient.darkmatter.io-main:AAAA" hookText)
     true
   )
-  (check "appends netrc-file to NIX_CONFIG when configured"
-    (lib.hasInfix "netrc-file = /etc/nix/netrc" hookText)
-    true
-  )
-  (check "omits netrc-file from NIX_CONFIG for public caches"
-    (lib.hasInfix "netrc-file =" publicHookText)
+  (check "never injects netrc-file into NIX_CONFIG"
+    (lib.hasInfix "netrc-file" hookText)
     false
   )
   (check "omits Gradient hook exports when disabled"
@@ -118,7 +100,14 @@ in
     (lib.hasInfix ''"gradient":{"cache":"main","cacheUrl":"https://gradient.darkmatter.io/cache/main","enable":true,"publicKey":"gradient.darkmatter.io-main:AAAA","server":"https://gradient.darkmatter.io"}'' configText)
     true
   )
-  (check "excludes netrc-file from @gen/config" (lib.hasInfix "/etc/nix/netrc" configText) false)
+  (check "rejects netrc-file option under binary-cache.gradient" ((builtins.tryEval (
+    builtins.deepSeq
+      (evaluate {
+        stackpanel.binary-cache.gradient.netrc-file = "/etc/nix/netrc";
+      }).binary-cache.gradient
+      true
+  )).success
+  ) false)
   (check "rejects unknown option under binary-cache.gradient" ((builtins.tryEval (
     builtins.deepSeq
       (evaluate {

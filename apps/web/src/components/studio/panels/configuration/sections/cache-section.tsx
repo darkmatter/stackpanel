@@ -116,23 +116,13 @@ export function CacheSection({ config }: CacheSectionProps) {
                 disabled={config.gradientControlsDisabled}
               />
             </div>
-            <div className="grid gap-2">
+            <div className="grid gap-2 sm:col-span-2">
               <Label htmlFor="gradient-public-key">Public key</Label>
               <Input
                 id="gradient-public-key"
                 placeholder="gradient.darkmatter.io-main:..."
                 value={config.gradientPublicKey}
                 onChange={(event) => config.setGradientPublicKey(event.target.value)}
-                disabled={config.gradientControlsDisabled}
-              />
-            </div>
-            <div className="grid gap-2">
-              <Label htmlFor="gradient-netrc">Netrc file (optional)</Label>
-              <Input
-                id="gradient-netrc"
-                placeholder="/etc/nix/netrc"
-                value={config.gradientNetrcFile}
-                onChange={(event) => config.setGradientNetrcFile(event.target.value)}
                 disabled={config.gradientControlsDisabled}
               />
             </div>
@@ -160,7 +150,10 @@ export function CacheSection({ config }: CacheSectionProps) {
           </div>
         </div>
         <div className="flex justify-end">
-          <Button onClick={config.saveCache} disabled={config.savingCache}>
+          <Button
+            onClick={config.saveCache}
+            disabled={config.savingCache || !config.cacheLoaded}
+          >
             {config.savingCache ? "Saving..." : "Save"}
           </Button>
         </div>

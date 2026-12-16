@@ -58,7 +58,6 @@ export type BinaryCacheData = {
     server?: string;
     cache?: string;
     public_key?: string;
-    netrc_file?: string;
   };
 };
 
