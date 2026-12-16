@@ -49,6 +49,24 @@
         "type": "github"
       }
     },
+    "alchemy": {
+      "locked": {
+        "dir": "modules/alchemy",
+        "lastModified": 1797428346,
+        "narHash": "sha256-LaEmcjHNyjrJffOe1LF3faDlInpIawxSmsoxPdKdQio=",
+        "owner": "darkmatter",
+        "repo": "stackpanel-registry",
+        "rev": "977ff3ce91d94474fde8c84b56f9a5b49561c1cd",
+        "type": "github"
+      },
+      "original": {
+        "dir": "modules/alchemy",
+        "owner": "darkmatter",
+        "ref": "feat/alchemy-module",
+        "repo": "stackpanel-registry",
+        "type": "github"
+      }
+    },
     "blueprint": {
       "inputs": {
         "nixpkgs": [
@@ -612,6 +630,7 @@
       "inputs": {
         "agenix": "agenix",
         "agenix-rekey": "agenix-rekey",
+        "alchemy": "alchemy",
         "blueprint": "blueprint",
         "bun2nix": "bun2nix",
         "colmena": "colmena",

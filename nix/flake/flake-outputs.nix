@@ -34,7 +34,6 @@ let
     {
       topLevelOptionNames = builtins.attrNames options;
       deploymentOptionNames = builtins.attrNames options.deployment;
-      deploymentAlchemyOptionNames = builtins.attrNames options.deployment.alchemy;
     };
 
   moduleEvalTestInputs = {

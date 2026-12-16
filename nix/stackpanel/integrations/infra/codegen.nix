@@ -282,10 +282,8 @@ let
           },''
       ) moduleIds;
 
-      # Use @gen/alchemy when the deployment Alchemy module is enabled.
-      # Otherwise fall back to inline alchemy initialization.
-      alchemyCfg = config.stackpanel.deployment.alchemy;
-      useGenAlchemy = alchemyCfg.enable;
+      # Legacy infra package entrypoint (standalone Alchemy v2 module replaces @gen/alchemy).
+      useGenAlchemy = false;
     in
     if useGenAlchemy then
       ''
@@ -633,10 +631,7 @@ let
       dependencies =
         let
           packageDeps = {
-            alchemy = config.stackpanel.deployment.alchemy.version;
-          }
-          // lib.optionalAttrs config.stackpanel.deployment.alchemy.enable {
-            ${config.stackpanel.deployment.alchemy.package.name} = "workspace:*";
+            alchemy = "^0.81.2";
           }
           // validatedDeps
           // cfg.package.dependencies;

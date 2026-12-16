@@ -505,19 +505,29 @@ func deployAlchemy(
 
 	entrypoint := findAlchemyEntrypoint(appName)
 
-	args := []string{"run", entrypoint}
+	args := []string{"alchemy", "deploy", entrypoint, "--stage", env}
 	if dryRun {
-		output.Info(fmt.Sprintf("dry-run: STAGE=%s bun %s", env, entrypoint))
+		output.Info(fmt.Sprintf("dry-run: bun %s", joinArgs(args)))
 		return nil
 	}
 
 	cmd := exec.CommandContext(ctx, "bun", args...)
-	cmd.Env = append(os.Environ(), fmt.Sprintf("STAGE=%s", env))
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 
-	output.Info(fmt.Sprintf("Running: STAGE=%s bun run %s", env, entrypoint))
+	output.Info(fmt.Sprintf("Running: bun %s", joinArgs(args)))
 	return cmd.Run()
+}
+
+func joinArgs(args []string) string {
+	out := ""
+	for i, a := range args {
+		if i > 0 {
+			out += " "
+		}
+		out += a
+	}
+	return out
 }
 
 // findAlchemyEntrypoint searches common locations for the Alchemy deploy

@@ -107,6 +107,12 @@ in
       backend = "alchemy";
       host = "cloudflare";
       cloudflare.workerName = "stackpanel-docs";
+      alchemy = {
+        logicalId = "Docs";
+        include = [ "Docs" ];
+        domain = "docs.stackpanel.com";
+        stagingDomain = "docs.staging.stackpanel.com";
+      };
     };
   };
 
@@ -190,6 +196,12 @@ in
         os-type = "nixos";
       };
       cloudflare.workerName = "stackpanel-web";
+      alchemy = {
+        logicalId = "TanstackStart";
+        include = [ "TanstackStart" ];
+        domain = "stackpanel.com";
+        stagingDomain = "staging.stackpanel.com";
+      };
       fly = {
         appName = "stackpanel-web";
         region = "iad";

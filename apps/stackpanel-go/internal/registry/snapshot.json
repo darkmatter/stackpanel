@@ -2,6 +2,47 @@
   "schemaVersion": 1,
   "modules": [
     {
+      "id": "alchemy",
+      "slug": "alchemy",
+      "name": "Alchemy",
+      "description": "Alchemy v2 Effect-native infrastructure, fixed-point resource graph, and shadcn-style scaffolding.",
+      "category": "deployment",
+      "icon": "flask-conical",
+      "author": "Darkmatter",
+      "tier": "official",
+      "latestVersion": "main",
+      "versions": [
+        {
+          "version": "main",
+          "flakeUrl": "github:darkmatter/stackpanel-registry?dir=modules/alchemy",
+          "ref": "main",
+          "followsNixpkgs": false,
+          "flakePath": "stackpanelModules.default",
+          "flakeInputs": []
+        }
+      ],
+      "features": [
+        "deploy backend",
+        "module actions",
+        "scaffold codegen",
+        "local dev service"
+      ],
+      "uiSlots": [
+        "app:deployment",
+        "sidebar"
+      ],
+      "tags": [
+        "alchemy",
+        "deploy",
+        "cloud",
+        "cloudflare",
+        "effect",
+        "iac"
+      ],
+      "homepage": "https://github.com/darkmatter/stackpanel-registry/tree/main/modules/alchemy",
+      "readmeUrl": "https://raw.githubusercontent.com/darkmatter/stackpanel-registry/main/modules/alchemy/README.md"
+    },
+    {
       "id": "ansible",
       "slug": "ansible",
       "name": "Ansible",

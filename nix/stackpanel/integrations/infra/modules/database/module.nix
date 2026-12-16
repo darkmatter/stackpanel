@@ -213,10 +213,7 @@ in
         };
       };
       dependencies = {
-        "alchemy" = config.stackpanel.deployment.alchemy.version;
-      }
-      // lib.optionalAttrs config.stackpanel.deployment.alchemy.enable {
-        ${config.stackpanel.deployment.alchemy.package.name} = "workspace:*";
+        "alchemy" = "^0.81.2";
       };
       outputs = {
         databaseUrl = {
