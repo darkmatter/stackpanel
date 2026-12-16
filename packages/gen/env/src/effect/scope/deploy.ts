@@ -18,7 +18,6 @@ import { loadEnvScopeEffect } from "../../runtime/node-loader";
 const SCOPE = "deploy";
 
 export class DeployScopeSchema extends Schema.Class<DeployScopeSchema>("DeployScopeSchema")({
-  ALCHEMY_STATE_TOKEN: Schema.RedactedFromValue(Schema.String),
   AWS_SANDBOX_ACCESS_KEY_ID: Schema.RedactedFromValue(Schema.String),
   AWS_SANDBOX_SECRET_ACCESS_KEY: Schema.RedactedFromValue(Schema.String),
   BETTER_AUTH_SECRET: Schema.RedactedFromValue(Schema.String),

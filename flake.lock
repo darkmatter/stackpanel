@@ -52,11 +52,11 @@
     "alchemy": {
       "locked": {
         "dir": "modules/alchemy",
-        "lastModified": 1797429828,
-        "narHash": "sha256-QbNY0HHCArg1x9NlNyZIL9lYb7EyM2Gmby3Ew7utI5o=",
+        "lastModified": 1797433486,
+        "narHash": "sha256-RnhTSaC5PlPDhjQdO3mVvXmUQ5NK/uMU17Tu/KgW7x4=",
         "owner": "darkmatter",
         "repo": "stackpanel-registry",
-        "rev": "57a91dec908ebf7bbd5dca6e81b6bf06c34072ff",
+        "rev": "b2ee2afd690b71d2a161be09988eb4ede3943ba8",
         "type": "github"
       },
       "original": {
