@@ -157,6 +157,10 @@ positiveTests
 ++ goToolchainTests
 ++ (import ./sdk.nix { inherit lib pkgs; })
 ++ (import ./ui.nix { inherit lib; })
+++ (import ./hooks.nix {
+  inherit pkgs;
+  lib = moduleLib;
+})
 ++ (import ./providers.nix {
   inherit pkgs;
   lib = moduleLib;

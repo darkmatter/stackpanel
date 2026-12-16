@@ -218,6 +218,7 @@ let
       deploymentHosts = lib.mapAttrs (_: select providerFields) (cfg.deploymentHosts or { });
       autoImportInputs = cfg.autoImportInputs or true;
       healthchecksList = checks;
+      hooksList = cfg.hooksList or [ ];
       variables =
         (extra.variables or { })
         // lib.mapAttrs (
@@ -280,6 +281,8 @@ let
         "doctorList"
         "healthchecksList"
         "healthchecksComputed"
+        "hooks"
+        "hooksList"
         "moduleOutputs"
         "devshell"
         "modules"
@@ -315,6 +318,7 @@ let
         deployBackends
         healthchecksList
         doctorList
+        hooksList
         ;
       projectName = cfg.ports.project-name or cfg.name or "default";
       # The raw variable registry includes values. Keep backend metadata used

@@ -28,13 +28,6 @@ func GetConfigWithEval(ctx context.Context, projectRoot string) (*Config, error)
 			return nil, err
 		}
 	}
-	load := func(path string) (*Config, error) {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return nil, err
-		}
-		return decodeConfig(data, projectRoot)
-	}
 	var linked bool
 	if projectRoot != "" {
 		links, err := userconfig.LoadLinkedModules(projectRoot)
@@ -44,31 +37,12 @@ func GetConfigWithEval(ctx context.Context, projectRoot string) (*Config, error)
 		linked = len(links) != 0
 	}
 	if !linked {
-		// Never pass a cache from the agent's shell to a different consumer.
-		if projectRoot == "" || projectRoot == os.Getenv("STACKPANEL_ROOT") {
-			if path := os.Getenv("STACKPANEL_CONFIG_JSON"); filepath.IsAbs(path) {
-				if c, err := load(path); err == nil || !os.IsNotExist(err) {
-					return c, err
-				}
-			}
-			if dir := os.Getenv("STACKPANEL_STATE_DIR"); filepath.IsAbs(dir) {
-				if c, err := load(
-					filepath.Join(dir, "stackpanel.json"),
-				); err == nil ||
-					!os.IsNotExist(err) {
-					return c, err
-				}
-			}
+		data, found, err := ReadCachedConfigJSON(projectRoot)
+		if err != nil {
+			return nil, err
 		}
-		if projectRoot != "" {
-			for _, dir := range []string{".stack/profile", ".stack/state"} {
-				if c, err := load(
-					filepath.Join(projectRoot, dir, "stackpanel.json"),
-				); err == nil ||
-					!os.IsNotExist(err) {
-					return c, err
-				}
-			}
+		if found {
+			return decodeConfig(data, projectRoot)
 		}
 	}
 	if projectRoot == "" {
@@ -83,6 +57,65 @@ func GetConfigWithEval(ctx context.Context, projectRoot string) (*Config, error)
 		return nil, err
 	}
 	return decodeConfig(data, projectRoot)
+}
+
+// ReadCachedConfigJSON reads the materialized Stackpanel config JSON for
+// projectRoot from the active shell env (only when STACKPANEL_ROOT resolves to
+// projectRoot) or from <projectRoot>/.stack/{profile,state}/stackpanel.json.
+// Returns found=false when no cached file exists.
+func ReadCachedConfigJSON(projectRoot string) ([]byte, bool, error) {
+	// Never pass a cache from another project's shell to a different consumer.
+	envMatches := projectRoot == ""
+	if !envMatches {
+		if envRoot := os.Getenv("STACKPANEL_ROOT"); envRoot != "" && samePath(envRoot, projectRoot) {
+			envMatches = true
+		}
+	}
+	if envMatches {
+		if path := os.Getenv("STACKPANEL_CONFIG_JSON"); filepath.IsAbs(path) {
+			data, err := os.ReadFile(path)
+			if err == nil {
+				return data, true, nil
+			}
+			if !os.IsNotExist(err) {
+				return nil, true, err
+			}
+		}
+		if dir := os.Getenv("STACKPANEL_STATE_DIR"); filepath.IsAbs(dir) {
+			data, err := os.ReadFile(filepath.Join(dir, "stackpanel.json"))
+			if err == nil {
+				return data, true, nil
+			}
+			if !os.IsNotExist(err) {
+				return nil, true, err
+			}
+		}
+	}
+	if projectRoot != "" {
+		for _, dir := range []string{".stack/profile", ".stack/state"} {
+			data, err := os.ReadFile(filepath.Join(projectRoot, dir, "stackpanel.json"))
+			if err == nil {
+				return data, true, nil
+			}
+			if !os.IsNotExist(err) {
+				return nil, true, err
+			}
+		}
+	}
+	return nil, false, nil
+}
+
+func samePath(a, b string) bool {
+	resolve := func(p string) string {
+		if abs, err := filepath.Abs(p); err == nil {
+			p = abs
+		}
+		if r, err := filepath.EvalSymlinks(p); err == nil {
+			return r
+		}
+		return filepath.Clean(p)
+	}
+	return resolve(a) == resolve(b)
 }
 
 func decodeConfig(data []byte, root string) (*Config, error) {

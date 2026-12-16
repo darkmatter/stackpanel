@@ -54,6 +54,9 @@ let
   # its workspace. Never run both shell hooks against the same directory.
   jsManagesInstall = (sp.modules.javascript.enable or false) && (js.bun.install.enable or false);
   workspaceDir = js.directory or ".";
+  absoluteWorkspace = lib.hasPrefix "/" workspaceDir;
+  # CLI workingDir accepts only project-relative paths without parent segments.
+  needsWorkspaceCd = absoluteWorkspace || builtins.elem ".." (lib.splitString "/" workspaceDir);
   moduleEnabled = sp.enable && sp.modules.${meta.id}.enable;
   binaryNameFor = name: bun: if bun.binaryName == null then name else bun.binaryName;
 
@@ -373,9 +376,9 @@ in
     install.enable = lib.mkOption {
       type = lib.types.bool;
       default = true;
-      description = "Install workspace dependencies on shell entry when the lockfile or Bun version changes.";
+      description = "Install workspace dependencies on stack update and on shell entry when the lockfile or Bun version changes.";
     };
-    install.offline = lib.mkEnableOption "offline Bun installs on shell entry (use only the local cache)";
+    install.offline = lib.mkEnableOption "offline Bun installs (use only the local cache)";
   };
 
   # ===========================================================================
@@ -479,6 +482,32 @@ in
         bunPkg
         pkgs.bun2nix # Native bun2nix CLI (converts bun.lock -> bun.nix)
       ];
+
+      stackpanel.hooks.update.bun-install = {
+        enable = lib.mkDefault sp.bun.install.enable;
+        module = meta.id;
+        phase = "post";
+        priority = 100;
+        description = "Install workspace dependencies with Bun";
+        workingDir = if needsWorkspaceCd || builtins.elem workspaceDir [ "." "" ] then null else workspaceDir;
+        when.fileExists = lib.optional (!needsWorkspaceCd) "package.json";
+        runtimeInputs = [ bunPkg pkgs.bun2nix pkgs.coreutils ];
+        exec =
+          let
+            root = lib.optionalString (!absoluteWorkspace) ''"''${STACKPANEL_ROOT:-$PWD}"/'';
+          in
+          lib.optionalString needsWorkspaceCd ''
+            workspace=${root}${lib.escapeShellArg workspaceDir}
+            [[ -d $workspace ]] || exit 0
+            cd -- "$workspace"
+          ''
+          + import ./install-script.nix {
+            inherit pkgs lib bunPkg;
+            inherit (sp.bun) install;
+            force = true;
+            writeChecksum = !jsManagesInstall;
+          };
+      };
 
       stackpanel.devshell.hooks.main = lib.optional (!jsManagesInstall) (
         import ./shell-hook.nix {

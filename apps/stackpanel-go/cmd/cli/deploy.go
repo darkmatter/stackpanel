@@ -15,6 +15,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/darkmatter/stackpanel/stackpanel-go/internal/cmdhooks"
 	"github.com/darkmatter/stackpanel/stackpanel-go/internal/output"
 	"github.com/darkmatter/stackpanel/stackpanel-go/internal/reconcile"
 	"github.com/darkmatter/stackpanel/stackpanel-go/pkg/nixeval"
@@ -60,6 +61,7 @@ type DeployStackpanelConfig struct {
 	projectRoot    string
 	DeployBackends map[string]DeployBackend   `json:"deployBackends"`
 	Apps           map[string]DeployAppConfig `json:"apps"`
+	Hooks          []cmdhooks.Hook            `json:"hooks"`
 	Deployment     struct {
 		Machines     map[string]DeployMachineConfig `json:"machines"`
 		FlakeOutputs DeployFlakeOutputsConfig       `json:"flakeOutputs"`
@@ -87,6 +89,9 @@ type DeploymentRecord struct {
 // Commands
 // ---------------------------------------------------------------------------
 
+// Test seam (defaults to production implementation).
+var loadDeployConfigFunc = loadDeployConfig
+
 var deployCmd = &cobra.Command{
 	Use:   "deploy [app]",
 	Short: "Deploy apps to configured targets",
@@ -108,7 +113,7 @@ Examples:
   stack deploy my-api --dry-run    # Print command without executing it`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		cfg, err := loadDeployConfig(cmd.Context())
+		cfg, err := loadDeployConfigFunc(cmd.Context())
 		if err != nil {
 			return fmt.Errorf("load deploy config: %w", err)
 		}
@@ -120,7 +125,16 @@ Examples:
 		if err != nil {
 			return err
 		}
-		return runDeploy(cmd.Context(), cfg, args[0], dryRun)
+		noHooks, err := cmd.Flags().GetBool("no-hooks")
+		if err != nil {
+			return err
+		}
+		verbose, _ := cmd.Flags().GetBool("verbose")
+		return runDeployWithOptions(cmd.Context(), cmd, cfg, args[0], deployRunOptions{
+			DryRun:  dryRun,
+			NoHooks: noHooks,
+			Verbose: verbose,
+		})
 	},
 }
 
@@ -151,6 +165,8 @@ func init() {
 
 	deployCmd.Flags().
 		Bool("dry-run", false, "Print the command that would be run without executing it")
+	deployCmd.Flags().
+		Bool("no-hooks", false, "Skip module deploy hooks")
 }
 
 // ---------------------------------------------------------------------------
@@ -181,6 +197,7 @@ in {
     inherit script;
     drvPaths = builtins.filter (p: context.${p} ? outputs) (builtins.attrNames context);
   }) (sp.deployBackends or {});
+  hooks = builtins.filter (h: h.command == "deploy") (sp.hooksList or []);
   deployment = {
     machines = builtins.mapAttrs (name: m: {
       host = m.host or "";
@@ -298,11 +315,27 @@ func listDeployments(cfg *DeployStackpanelConfig) {
 	}
 }
 
+type deployRunOptions struct {
+	DryRun  bool
+	NoHooks bool
+	Verbose bool
+}
+
 func runDeploy(
 	ctx context.Context,
 	cfg *DeployStackpanelConfig,
 	appName string,
 	dryRun bool,
+) error {
+	return runDeployWithOptions(ctx, nil, cfg, appName, deployRunOptions{DryRun: dryRun})
+}
+
+func runDeployWithOptions(
+	ctx context.Context,
+	cmd *cobra.Command,
+	cfg *DeployStackpanelConfig,
+	appName string,
+	opts deployRunOptions,
 ) error {
 	app, ok := cfg.Apps[appName]
 	if !ok {
@@ -316,6 +349,26 @@ func runDeploy(
 	env := app.Deployment.DefaultEnv
 	if env == "" {
 		env = "prod"
+	}
+
+	hookEnv := []string{
+		"STACKPANEL_DEPLOY_APP=" + appName,
+		"STACKPANEL_DEPLOY_ENV=" + env,
+		"STACKPANEL_DEPLOY_BACKEND=" + backend,
+	}
+
+	if _, err := runCommandHooks(ctx, cmd, commandHookRunOptions{
+		ProjectRoot: cfg.projectRoot,
+		Command:     cmdhooks.CommandDeploy,
+		Phase:       cmdhooks.PhasePre,
+		Hooks:       cfg.Hooks,
+		Preloaded:   true,
+		DryRun:      opts.DryRun,
+		NoHooks:     opts.NoHooks,
+		Verbose:     opts.Verbose,
+		Env:         hookEnv,
+	}); err != nil {
+		return err
 	}
 
 	output.Info(fmt.Sprintf("Deploying %s (backend: %s, env: %s)", appName, backend, env))
@@ -334,17 +387,17 @@ func runDeploy(
 			appName,
 			env,
 			app.Deployment.Targets,
-			dryRun,
+			opts.DryRun,
 		)
 	case backend == "colmena":
 		target = joinTargets(app.Deployment.Targets)
-		deployErr = deployColmena(ctx, cfg, appName, app, dryRun, env)
+		deployErr = deployColmena(ctx, cfg, appName, app, opts.DryRun, env)
 	case backend == "nixos-rebuild":
 		target = joinTargets(app.Deployment.Targets)
-		deployErr = deployNixosRebuild(ctx, cfg, appName, app, dryRun)
+		deployErr = deployNixosRebuild(ctx, cfg, appName, app, opts.DryRun)
 	case backend == "alchemy":
 		target = env
-		deployErr = deployAlchemy(ctx, appName, app, dryRun)
+		deployErr = deployAlchemy(ctx, appName, app, opts.DryRun)
 	default:
 		return fmt.Errorf(
 			"backend %q is not supported by the CLI; run the deploy manually",
@@ -356,7 +409,7 @@ func runDeploy(
 		return deployErr
 	}
 
-	if !dryRun {
+	if !opts.DryRun {
 		if err := recordDeployment(
 			cfg.projectRoot,
 			appName,
@@ -372,6 +425,21 @@ func runDeploy(
 		}
 		output.Success(fmt.Sprintf("Deployed %s (%s → %s)", appName, backend, target))
 	}
+
+	if _, err := runCommandHooks(ctx, cmd, commandHookRunOptions{
+		ProjectRoot: cfg.projectRoot,
+		Command:     cmdhooks.CommandDeploy,
+		Phase:       cmdhooks.PhasePost,
+		Hooks:       cfg.Hooks,
+		Preloaded:   true,
+		DryRun:      opts.DryRun,
+		NoHooks:     opts.NoHooks,
+		Verbose:     opts.Verbose,
+		Env:         hookEnv,
+	}); err != nil {
+		return err
+	}
+
 	return nil
 }
 

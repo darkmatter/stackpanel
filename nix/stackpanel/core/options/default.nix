@@ -36,6 +36,7 @@
     ./envs.nix
     # global-services.nix -- colocated into services/global-services-options.nix
     ./healthchecks.nix
+    ./hooks.nix
     # ide.nix -- colocated into ide/options.nix
     ./modules.nix
     # motd.nix -- colocated into devshell/motd-options.nix

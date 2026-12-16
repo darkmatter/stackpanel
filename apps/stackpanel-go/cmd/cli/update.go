@@ -15,6 +15,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/spf13/cobra"
 
+	"github.com/darkmatter/stackpanel/stackpanel-go/internal/cmdhooks"
 	"github.com/darkmatter/stackpanel/stackpanel-go/internal/output"
 	"github.com/darkmatter/stackpanel/stackpanel-go/internal/update"
 )
@@ -31,6 +32,7 @@ var (
 	updateFlakeOnly   bool
 	updateSelfOnly    bool
 	updateJSON        bool
+	updateNoHooks     bool
 	updateProjectRoot string
 
 	// Test seams (default to production implementations).
@@ -66,6 +68,7 @@ func init() {
 	updateCmd.Flags().BoolVar(&updateFlakeOnly, "flake-only", false, "Only update flake inputs; skip upgrading the Stackpanel CLI")
 	updateCmd.Flags().BoolVar(&updateSelfOnly, "self-only", false, "Only update Stackpanel itself (flake input and/or nix profile)")
 	updateCmd.Flags().BoolVar(&updateJSON, "json", false, "Output results as JSON")
+	updateCmd.Flags().BoolVar(&updateNoHooks, "no-hooks", false, "Skip module update hooks")
 	updateCmd.Flags().StringVar(&updateProjectRoot, "project-root", "", "Project directory (defaults to current project root)")
 
 	_ = updateCmd.Flags().MarkHidden("notice")
@@ -182,12 +185,57 @@ func runUpdateCheck(cmd *cobra.Command, projectRoot string, args []string) error
 	return nil
 }
 
+type updateApplyOutput struct {
+	*update.UpdateResult
+	Hooks []cmdhooks.Result `json:"hooks,omitempty"`
+}
+
 func runUpdateApply(cmd *cobra.Command, projectRoot string, args []string) error {
 	nixStdout := cmd.OutOrStdout()
 	nixStderr := cmd.ErrOrStderr()
 	if updateJSON {
 		// Keep stdout clean for JSON output.
 		nixStdout = cmd.ErrOrStderr()
+	}
+
+	verbose, _ := cmd.Flags().GetBool("verbose")
+	runHooks := projectRoot != "" && !updateNoHooks && !updateSelfOnly && !cmdhooks.DisabledByEnv()
+	inputsEnv := "STACKPANEL_UPDATE_INPUTS=" + strings.Join(args, ",")
+
+	var (
+		preHooks    []cmdhooks.Hook
+		preLoadErr  error
+		hookResults []cmdhooks.Result
+	)
+	if runHooks {
+		preHooks, preLoadErr = loadCommandHooks(cmd.Context(), cmdhooks.LoadOptions{
+			ProjectRoot:      projectRoot,
+			Command:          cmdhooks.CommandUpdate,
+			RefreshFromFlake: false,
+			WarningWriter:    cmd.ErrOrStderr(),
+		})
+		if preLoadErr != nil {
+			writeWarningLine(
+				cmd.ErrOrStderr(),
+				fmt.Sprintf("could not load pre-update hooks (%s); continuing with update", firstLine(preLoadErr.Error())),
+			)
+		} else if len(preHooks) > 0 {
+			preResults, err := runCommandHooks(cmd.Context(), cmd, commandHookRunOptions{
+				ProjectRoot: projectRoot,
+				Command:     cmdhooks.CommandUpdate,
+				Phase:       cmdhooks.PhasePre,
+				Hooks:       preHooks,
+				Preloaded:   true,
+				NoHooks:     updateNoHooks,
+				JSONMode:    updateJSON,
+				Verbose:     verbose,
+				Env:         []string{inputsEnv},
+			})
+			if err != nil {
+				return err
+			}
+			hookResults = append(hookResults, preResults...)
+		}
 	}
 
 	if !updateJSON {
@@ -214,8 +262,43 @@ func runUpdateApply(cmd *cobra.Command, projectRoot string, args []string) error
 		return err
 	}
 
+	var postHookErr error
+	if runHooks && (res.Flake.LockChanged || preLoadErr == nil) {
+		lockChanged := "0"
+		if res.Flake.LockChanged {
+			lockChanged = "1"
+		}
+		postOpts := commandHookRunOptions{
+			ProjectRoot: projectRoot,
+			Command:     cmdhooks.CommandUpdate,
+			Phase:       cmdhooks.PhasePost,
+			NoHooks:     updateNoHooks,
+			JSONMode:    updateJSON,
+			Verbose:     verbose,
+			Env: []string{
+				"STACKPANEL_UPDATE_LOCK_CHANGED=" + lockChanged,
+				inputsEnv,
+			},
+		}
+		if res.Flake.LockChanged {
+			postOpts.RefreshFromFlake = true
+		} else {
+			postOpts.Hooks = preHooks
+			postOpts.Preloaded = true
+		}
+		postResults, err := runCommandHooks(cmd.Context(), cmd, postOpts)
+		hookResults = append(hookResults, postResults...)
+		postHookErr = err
+	}
+
 	if updateJSON {
-		return writeJSON(cmd.OutOrStdout(), res)
+		if err := writeJSON(cmd.OutOrStdout(), updateApplyOutput{
+			UpdateResult: res,
+			Hooks:        hookResults,
+		}); err != nil {
+			return err
+		}
+		return postHookErr
 	}
 
 	out := cmd.ErrOrStderr()
@@ -279,7 +362,7 @@ func runUpdateApply(cmd *cobra.Command, projectRoot string, args []string) error
 		}
 	}
 
-	return nil
+	return postHookErr
 }
 
 func resolveUpdateProjectRoot(flagValue string) (string, error) {

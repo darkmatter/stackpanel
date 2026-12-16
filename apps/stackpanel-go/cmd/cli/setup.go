@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/darkmatter/stackpanel/stackpanel-go/internal/cmdhooks"
 	"github.com/darkmatter/stackpanel/stackpanel-go/internal/output"
 	"github.com/darkmatter/stackpanel/stackpanel-go/internal/reconcile"
 	"github.com/darkmatter/stackpanel/stackpanel-go/internal/setupsession"
@@ -52,6 +53,7 @@ type setupFlags struct {
 	without           []string
 	addonValues       []string
 	build             bool
+	noHooks           bool
 	experimentalAgent string
 	agentModel        string
 	agentPort         int
@@ -237,6 +239,12 @@ func init() {
 		false,
 		"Also realize build-scope doctor checks with nix build",
 	)
+	f.BoolVar(
+		&setupOpts.noHooks,
+		"no-hooks",
+		false,
+		"Skip module setup hooks",
+	)
 	rootCmd.AddCommand(setupCmd)
 }
 
@@ -351,7 +359,42 @@ func runSetupWith(cmd *cobra.Command, opts setupFlags) error {
 		Title:   fmt.Sprintf("stack setup · %s", targetDir),
 		Verbose: verbose,
 	})
+
+	hooksEnabled := !opts.noHooks && !opts.json && opts.experimentalAgent == "" && !cmdhooks.DisabledByEnv()
+	var setupHooks []cmdhooks.Hook
+	if hooksEnabled {
+		var hookLoadErr error
+		setupHooks, hookLoadErr = loadCommandHooks(cmd.Context(), cmdhooks.LoadOptions{
+			ProjectRoot:      targetDir,
+			Command:          cmdhooks.CommandSetup,
+			RefreshFromFlake: false,
+			WarningWriter:    cmd.ErrOrStderr(),
+		})
+		if hookLoadErr != nil {
+			writeWarningLine(
+				cmd.ErrOrStderr(),
+				fmt.Sprintf("could not load setup hooks: %v", firstLine(hookLoadErr.Error())),
+			)
+		}
+	}
+
 	if opts.dryRun {
+		if hooksEnabled && len(setupHooks) > 0 {
+			for _, phase := range []cmdhooks.Phase{cmdhooks.PhasePre, cmdhooks.PhasePost} {
+				if _, err := runCommandHooks(cmd.Context(), cmd, commandHookRunOptions{
+					ProjectRoot: targetDir,
+					Command:     cmdhooks.CommandSetup,
+					Phase:       phase,
+					Hooks:       setupHooks,
+					Preloaded:   true,
+					DryRun:      true,
+					NoHooks:     opts.noHooks,
+					Verbose:     verbose,
+				}); err != nil {
+					return err
+				}
+			}
+		}
 		output.Info("Dry run: nothing applied")
 		return nil
 	}
@@ -419,13 +462,36 @@ func runSetupWith(cmd *cobra.Command, opts setupFlags) error {
 		}
 	}
 
-	nothingToDo := !report.HasChanges() && len(mutations) == 0 && len(decisions) == 0
+	var runnableHooks []cmdhooks.Hook
+	if hooksEnabled && len(setupHooks) > 0 {
+		runnableHooks, err = cmdhooks.FilterRunnable(targetDir, setupHooks)
+		if err != nil {
+			return err
+		}
+	}
+
+	nothingToDo := !report.HasChanges() && len(mutations) == 0 && len(decisions) == 0 && len(runnableHooks) == 0
 	if nothingToDo {
 		if untracked, err := untrackedNixFiles(cmd.Context(), targetDir); err == nil && len(untracked) > 0 {
 			output.Warning(formatUntrackedFilesWarning(untracked))
 		}
 		output.Success("Nothing to do: project is up to date")
 		return nil
+	}
+
+	if len(runnableHooks) > 0 {
+		fmt.Fprintln(cmd.ErrOrStderr())
+		writeInfoLine(cmd.ErrOrStderr(), fmt.Sprintf("Setup hooks to run (%d):", len(runnableHooks)))
+		for _, h := range runnableHooks {
+			label := h.Name
+			if h.Module != "" {
+				label += " (" + h.Module + ")"
+			}
+			if h.Description != "" {
+				label += " — " + h.Description
+			}
+			_, _ = output.DimC.Fprintf(cmd.ErrOrStderr(), "  [%s] %s\n", h.Phase, label)
+		}
 	}
 
 	// ── Confirm ──────────────────────────────────────────────────────────
@@ -445,6 +511,20 @@ func runSetupWith(cmd *cobra.Command, opts setupFlags) error {
 	}
 
 	// ── Apply ────────────────────────────────────────────────────────────
+	if hooksEnabled && len(setupHooks) > 0 {
+		if _, err := runCommandHooks(cmd.Context(), cmd, commandHookRunOptions{
+			ProjectRoot: targetDir,
+			Command:     cmdhooks.CommandSetup,
+			Phase:       cmdhooks.PhasePre,
+			Hooks:       setupHooks,
+			Preloaded:   true,
+			NoHooks:     opts.noHooks,
+			Verbose:     verbose,
+		}); err != nil {
+			return err
+		}
+	}
+
 	summary, applyErr := registry.Apply(ctx)
 	for _, c := range summary.Applied {
 		output.Dimmed(fmt.Sprintf("  %s %s %s", c.Reconciler, c.Kind, c.Path))
@@ -481,6 +561,33 @@ func runSetupWith(cmd *cobra.Command, opts setupFlags) error {
 
 	if err := recordDecisions(targetDir, decisions); err != nil {
 		return err
+	}
+
+	if hooksEnabled {
+		if len(mutations) > 0 {
+			if _, err := runCommandHooks(cmd.Context(), cmd, commandHookRunOptions{
+				ProjectRoot:      targetDir,
+				Command:          cmdhooks.CommandSetup,
+				Phase:            cmdhooks.PhasePost,
+				RefreshFromFlake: true,
+				NoHooks:          opts.noHooks,
+				Verbose:          verbose,
+			}); err != nil {
+				return err
+			}
+		} else if len(setupHooks) > 0 {
+			if _, err := runCommandHooks(cmd.Context(), cmd, commandHookRunOptions{
+				ProjectRoot: targetDir,
+				Command:     cmdhooks.CommandSetup,
+				Phase:       cmdhooks.PhasePost,
+				Hooks:       setupHooks,
+				Preloaded:   true,
+				NoHooks:     opts.noHooks,
+				Verbose:     verbose,
+			}); err != nil {
+				return err
+			}
+		}
 	}
 
 	fmt.Fprintln(os.Stderr)

@@ -11,7 +11,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
+	"github.com/darkmatter/stackpanel/stackpanel-go/internal/cmdhooks"
 	"github.com/darkmatter/stackpanel/stackpanel-go/internal/codegen"
 	"github.com/darkmatter/stackpanel/stackpanel-go/internal/output"
 	"github.com/spf13/cobra"
@@ -20,7 +22,11 @@ import (
 var (
 	codegenProjectRoot string
 	codegenForce       bool
+	codegenNoHooks     bool
 	codegenExportPath  string
+
+	// Test seam (defaults to production implementation).
+	buildCodegenModulesFunc = buildCodegenModules
 )
 
 var codegenCmd = &cobra.Command{
@@ -61,6 +67,8 @@ func init() {
 		StringVar(&codegenProjectRoot, "project-root", "", "Project root (defaults to the current stackpanel project)")
 	codegenBuildCmd.Flags().
 		BoolVar(&codegenForce, "force", false, "Rewrite generated files even when contents are unchanged")
+	codegenBuildCmd.Flags().
+		BoolVar(&codegenNoHooks, "no-hooks", false, "Skip module codegen hooks")
 	codegenExportFilesEntriesCmd.Flags().
 		StringVar(&codegenProjectRoot, "project-root", "", "Project root (defaults to the current stackpanel project)")
 	codegenExportFilesEntriesCmd.Flags().
@@ -78,7 +86,46 @@ func runCodegenBuild(cmd *cobra.Command, args []string) error {
 	}
 
 	verbose, _ := cmd.Flags().GetBool("verbose")
-	summary, err := buildCodegenModules(
+	forceEnv := "0"
+	if codegenForce {
+		forceEnv = "1"
+	}
+	hookEnv := []string{
+		"STACKPANEL_CODEGEN_MODULES=" + strings.Join(args, ","),
+		"STACKPANEL_CODEGEN_FORCE=" + forceEnv,
+	}
+
+	var codegenHooks []cmdhooks.Hook
+	if !codegenNoHooks && !cmdhooks.DisabledByEnv() {
+		var hookLoadErr error
+		codegenHooks, hookLoadErr = loadCommandHooks(cmd.Context(), cmdhooks.LoadOptions{
+			ProjectRoot:      projectRoot,
+			Command:          cmdhooks.CommandCodegen,
+			RefreshFromFlake: false,
+			WarningWriter:    cmd.ErrOrStderr(),
+		})
+		if hookLoadErr != nil {
+			writeWarningLine(
+				cmd.ErrOrStderr(),
+				fmt.Sprintf("could not load codegen hooks (%s); continuing without hooks", firstLine(hookLoadErr.Error())),
+			)
+		}
+	}
+
+	if _, err := runCommandHooks(cmd.Context(), cmd, commandHookRunOptions{
+		ProjectRoot: projectRoot,
+		Command:     cmdhooks.CommandCodegen,
+		Phase:       cmdhooks.PhasePre,
+		Hooks:       codegenHooks,
+		Preloaded:   true,
+		NoHooks:     codegenNoHooks,
+		Verbose:     verbose,
+		Env:         hookEnv,
+	}); err != nil {
+		return err
+	}
+
+	summary, err := buildCodegenModulesFunc(
 		cmd.Context(),
 		projectRoot,
 		args,
@@ -90,6 +137,20 @@ func runCodegenBuild(cmd *cobra.Command, args []string) error {
 	}
 
 	printCodegenSummary(summary, verbose)
+
+	if _, err := runCommandHooks(cmd.Context(), cmd, commandHookRunOptions{
+		ProjectRoot: projectRoot,
+		Command:     cmdhooks.CommandCodegen,
+		Phase:       cmdhooks.PhasePost,
+		Hooks:       codegenHooks,
+		Preloaded:   true,
+		NoHooks:     codegenNoHooks,
+		Verbose:     verbose,
+		Env:         hookEnv,
+	}); err != nil {
+		return err
+	}
+
 	output.Success(fmt.Sprintf("Built %d codegen module(s)", len(summary.Results)))
 	return nil
 }
