@@ -12,11 +12,16 @@ import { Tab, Tabs } from "fumadocs-ui/components/tabs";
 
 stackpanel is an infrastructure toolkit that provides a reproducible development environment using Nix and flake-parts. It gives you:
 
-- **Zero-config dev environments** - Automatic setup for popular stacks
-- **Secrets management** - Team-based encrypted secrets with age
-- **IDE integration** - Auto-generated VS Code settings
-- **Global services** - PostgreSQL, Redis, Minio with deterministic ports
-- **AWS integration** - Passwordless AWS access via certificate authentication
+- **Zero-config dev environments** - Reproducible toolchains via Nix and flake-parts
+- **Secrets management** - Team-based SOPS + AGE encrypted secrets with typed `@gen/env` codegen
+- **IDE integration** - Auto-generated VS Code & Zed settings with `nixd` IntelliSense
+- **Local services & routing** - PostgreSQL, Redis, Minio, and Caddy `.lan` HTTPS with deterministic ports
+- **Pre-commit hooks & linting** - Auto-wired `nixfmt`, `oxlint`, and `gofmt` hooks
+- **Alchemy v2 deployment** - Fixed-point resource graphs compiled to standalone Effect v4 TypeScript
+
+<Callout type="info">
+  Want a complete end-to-end guide (TanStack Start app → local services → SOPS secrets → git hooks → IDE integration → Alchemy v2 deploy)? Jump straight to the [Full Walkthrough](/docs/walkthrough).
+</Callout>
 
 ## Prerequisites
 
@@ -75,20 +80,15 @@ Or add to an existing project manually:
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-    flake-parts.url = "github:hercules-ci/flake-parts";
     stackpanel.url = "github:darkmatter/stackpanel";
-    nix2container.url = "github:nlewo/nix2container";
-    nix2container.inputs.nixpkgs.follows = "nixpkgs";
-    mk-shell-bin.url = "github:rrbutani/nix-mk-shell-bin";
+    # Optional registry modules (e.g. Alchemy v2 deployment, OxLint)
+    alchemy.url = "github:darkmatter/stackpanel-registry?dir=modules/alchemy";
   };
 
-  outputs = inputs @ {self, stackpanel, ...}:
+  outputs =
+    { self, stackpanel, ... }@inputs:
     stackpanel.lib.mkFlake {
       inherit inputs self;
-
-      perSystem = {pkgs, ...}: {
-        packages.hello = pkgs.hello;
-      };
     };
 }
 ```
@@ -142,10 +142,11 @@ See [Prelude](/docs/modules/prelude) for the full demo walkthrough and opt-out.
 
 ### Stackpanel Options
 
-Configuration lives in `.stack/config.nix`, which stackpanel loads automatically. Use the `stackpanel.*` option namespace:
+Configuration lives in `.stack/config.nix`, which Stackpanel loads automatically. Keys inside `.stack/config.nix` are already scoped to `stackpanel.*` (so write `enable = true;`, not `stackpanel.enable = true;`):
 
 ```nix
 # .stack/config.nix
+{ pkgs, ... }:
 {
   enable = true;
 
@@ -155,16 +156,20 @@ Configuration lives in `.stack/config.nix`, which stackpanel loads automatically
   packages = [
     "git"
     "jq"
-    pkgs.nodejs
-    pkgs.bun
+    "sops"
+    "nixd"
+    "nixfmt"
   ];
 
   # Language toolchains (native stackpanel implementations)
   languages = {
     javascript = {
       enable = true;
-      bun.enable = true;
-      bun.install.enable = true;
+      package = pkgs.nodejs_24;
+      bun = {
+        enable = true;
+        install.enable = true;
+      };
     };
     typescript.enable = true;
     # go.enable = true;
@@ -172,47 +177,27 @@ Configuration lives in `.stack/config.nix`, which stackpanel loads automatically
 
   # Environment variables
   devshell.env = {
-    DATABASE_URL = "postgres://localhost:5432/myapp";
     NODE_ENV = "development";
   };
 
-  # Shell hooks
-  devshell.hooks.main = [
-    ''
-      echo "Welcome to the dev environment!"
-      bun install
-    ''
-  ];
+  # Pre-commit hooks
+  git-hooks = {
+    enable = true;
+    nixfmt.enable = true;
+  };
 
-  # Starship prompt theme
-  theme.enable = true;
-
-  # IDE integration
-  ide.enable = true;
-  ide.vscode.enable = true;
-
-  # MOTD customization
-  motd.enable = true;
-  motd.commands = [
-    { name = "dev"; description = "Start development server"; }
-  ];
-
-  # AWS certificate authentication (uncomment to enable)
-  # aws.roles-anywhere = {
-  #   enable = true;
-  #   region = "us-west-2";
-  #   account-id = "123456789012";
-  #   role-name = "dev-role";
-  #   trust-anchor-arn = "arn:aws:rolesanywhere:...";
-  #   profile-arn = "arn:aws:rolesanywhere:...";
-  # };
-
-  # Step CA for internal certificates (uncomment to enable)
-  # step-ca = {
-  #   enable = true;
-  #   ca-url = "https://ca.internal:443";
-  #   ca-fingerprint = "...";
-  # };
+  # IDE integration (generates .vscode/settings.json & .zed/settings.json with nixd)
+  ide = {
+    enable = true;
+    vscode = {
+      enable = true;
+      output-mode = "settingsJson";
+    };
+    zed = {
+      enable = true;
+      output-mode = "dotZed";
+    };
+  };
 
   # Global services (uncomment to enable)
   # globalServices = {
@@ -220,6 +205,7 @@ Configuration lives in `.stack/config.nix`, which stackpanel loads automatically
   #   project-name = "myapp";
   #   postgres.enable = true;
   #   redis.enable = true;
+  #   caddy.enable = true;
   # };
 }
 ```
@@ -231,12 +217,12 @@ Configuration lives in `.stack/config.nix`, which stackpanel loads automatically
 ```nix
 # .stack/config.nix
 {
-  packages = with pkgs; [
-    nodejs
-    bun
-    go
-    jq
-    git
+  packages = [
+    "git"
+    "jq"
+    "sops"
+    "nixd"
+    "nixfmt"
   ];
 }
 ```
@@ -324,11 +310,14 @@ Or define custom process-compose processes:
 
 ## Next Steps
 
-- [Secrets Management](/docs/features/secrets) - Learn how to manage encrypted secrets
-- [AWS Integration](/docs/features/aws) - Set up passwordless AWS access
-- [Global Services](/docs/features/services) - Configure PostgreSQL, Redis, and more
-- [IDE Integration](/docs/features/ide) - Auto-generate VS Code settings
-- [CI/CD](/docs/features/ci) - Generate GitHub Actions workflows
+- [Full Walkthrough](/docs/walkthrough) — End-to-end guide: TanStack Start app, local services, SOPS secrets, pre-commit hooks, IDE integration, and Alchemy v2 deploy
+- [Defining Apps](/docs/apps-ci/defining-apps) — Register Bun/TanStack/Next.js/Go apps with frameworks, linting, and `.lan` routing
+- [Secrets Management](/docs/secrets) — Manage SOPS + AGE encrypted secrets and `@gen/env` codegen
+- [Pre-commit Hooks](/docs/modules/git-hooks) — Wire `nixfmt`, `oxlint`, and `gofmt` into Git hooks
+- [Local Services](/docs/services) — Configure PostgreSQL, Redis, Minio, and `process-compose`
+- [IDE Integration](/docs/ide) — Auto-generate VS Code & Zed settings with `nixd` IntelliSense
+- [Alchemy v2 Deployment](/docs/deployment/alchemy) — Scaffold standalone Effect v4 + Alchemy v2 stacks and deploy
+- [CI/CD Generation](/docs/apps-ci/ci-generation) — Generate GitHub Actions workflows
 
 ## Troubleshooting
 

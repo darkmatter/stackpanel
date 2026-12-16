@@ -10,54 +10,94 @@ Apps are the main units of work in your project—your web frontend, your API se
 
 ## Basic App Definition
 
-Apps are defined under `stackpanel.apps`, keyed by name:
+Apps are defined under `apps` in `.stack/config.nix` (or `stackpanel.apps` in a Nix module), keyed by name:
 
 ```nix
-stackpanel.apps = {
-  web = {
-    port = 0;  # First sequential port from the computed base
-    description = "Next.js frontend";
-  };
+# .stack/config.nix
+{
+  apps = {
+    web = {
+      name = "web";
+      description = "TanStack Start web application";
+      path = "apps/web";
+      type = "bun";
+      domain = "@"; # https://<project>.lan
+      tls = true;
 
-  api = {
-    port = 1;  # Second sequential port
-    description = "Hono API server";
+      bun = {
+        enable = true;
+        buildPhase = "./node_modules/.bin/vite build";
+        startScript = "node .output/server/index.mjs";
+      };
+
+      framework.tanstack-start.enable = true;
+      linting.oxlint.enable = true;
+    };
+
+    docs = {
+      name = "docs";
+      description = "Documentation site";
+      path = "apps/docs";
+      type = "bun";
+      domain = "docs"; # https://docs.<project>.lan
+      tls = true;
+      framework.nextjs.enable = true;
+    };
   };
-};
+}
 ```
 
-The `port` value is an **offset** from the project's computed base port, not an absolute number. If your project hashes to a base of `4200`, the web app gets `4200` and the API gets `4201`. Every team member gets these same ports automatically.
+Stackpanel automatically assigns each app a deterministic port (exposed as `STACKPANEL_<APP>_PORT`), wires Caddy local TLS routing when `domain` / `tls` are set, hooks enabled linters into `git-hooks`, and derives Alchemy v2 deployment constructs from your enabled `framework.*` module.
 
 <Callout type="info">
-You don't need to define apps to use Stackpanel. Apps are useful when you want deterministic ports, Caddy routing, CI generation, or Studio visibility for specific parts of your project.
+For a complete example combining a TanStack Start app with Postgres, SOPS secrets, pre-commit hooks, VS Code/Zed `nixd`, and Alchemy v2 deployment, see the [Full Walkthrough](/docs/walkthrough).
 </Callout>
 
 ## App Options
 
-Each app supports the following options:
+Common per-app options:
 
 ```nix
-stackpanel.apps.web = {
-  # Port offset from the deterministic base (required)
-  port = 0;
+apps.web = {
+  # Working directory relative to the project root
+  path = "apps/web";
+
+  # Runtime / toolchain type ("bun", "go", etc.)
+  type = "bun";
 
   # Human-readable description
-  description = "Next.js frontend application";
+  description = "TanStack Start frontend";
 
-  # Working directory relative to the project root
-  root = "./apps/web";
+  # Local Caddy subdomain ("@" = apex <project>.lan, "api" = api.<project>.lan)
+  domain = "@";
+  tls = true;
 
-  # Framework hint (used by CI generation and Studio)
-  framework = "nextjs";
+  # Framework flag (drives build/dev defaults and Alchemy v2 adapter mapping)
+  framework.tanstack-start.enable = true;
+  # Also: framework.waku.enable, framework.nextjs.enable, framework.astro.enable, etc.
 
-  # Dev command (used by process-compose and Studio)
-  dev = "bun run dev";
+  # Linting (automatically registered into git-hooks pre-commit when git-hooks.enable = true)
+  linting.oxlint.enable = true;
 
-  # Build command (used by CI generation)
-  build = "bun run build";
+  # Typed runtime env vars & SOPS secret references (generated into @gen/env)
+  env = {
+    BETTER_AUTH_SECRET = {
+      required = true;
+      sops = "/shared/better-auth-secret";
+    };
+  };
 
-  # Whether this app is a web-facing application (vs. a background service)
-  web = true;
+  # Production deployment via the standalone Alchemy v2 module
+  deployment = {
+    enable = true;
+    backend = "alchemy";
+    host = "cloudflare";
+    alchemy = {
+      logicalId = "Web";
+      domain = "example.com";
+      stagingDomain = "staging.example.com";
+    };
+  };
 };
 ```
 
@@ -224,7 +264,7 @@ This generates a `.github/workflows/ci.yml` that includes build steps for each d
 ## Reference
 
 - [Options Reference → Apps](/docs/reference/apps) for all app configuration options
-- [Options Reference → AppsComputed](/docs/reference/appsComputed) for computed app properties
+- [Options Reference → AppsComputed](/docs/reference/apps) for computed app properties
 - [Deterministic Ports](/docs/concepts/deterministic-ports) for how port assignment works
 - [CI Generation](./ci-generation) for generating CI pipelines from app definitions
 - [Caddy](/docs/networking/caddy) for reverse-proxying to your apps

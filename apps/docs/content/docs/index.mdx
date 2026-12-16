@@ -4,6 +4,8 @@ description: The Hidden Tax on Everything You Build
 icon: house
 ---
 
+import { Cards, Card } from "fumadocs-ui/components/card";
+
 <em className="text-xl font-bold underline">
   We spend too much time writing code that doesn't matter.
 </em>
@@ -211,8 +213,25 @@ Together, we hope these tools will bring the meta-workâ€”the work _about_ workâ€
 <h3>Ship products, not plumbing.</h3>
 </center>
 
+## Start Building
 
-
-<br /><br /><br />
-
------
+<Cards>
+  <Card title="Quick Start" href="/docs/quick-start">
+    Initialize a Stackpanel flake and enter your devshell in under 5 minutes
+  </Card>
+  <Card title="Full Walkthrough" href="/docs/walkthrough">
+    End-to-end guide: TanStack Start app, local services, SOPS secrets, git hooks, VS Code / Zed nixd, and Alchemy v2 deploy
+  </Card>
+  <Card title="Secrets & Variables" href="/docs/secrets">
+    Encrypt secrets with SOPS + AGE and generate type-safe `@gen/env` loaders
+  </Card>
+  <Card title="IDE Integration" href="/docs/ide">
+    Auto-generated VS Code & Zed settings with `nixd` IntelliSense and devshell terminals
+  </Card>
+  <Card title="Alchemy v2 Deployment" href="/docs/deployment/alchemy">
+    Fixed-point Nix resource graphs compiled into standalone Effect v4 + Alchemy v2 stacks
+  </Card>
+  <Card title="Stackpanel Studio" href="/docs/studio">
+    Local web UI for managing apps, services, secrets, and registry modules
+  </Card>
+</Cards>
