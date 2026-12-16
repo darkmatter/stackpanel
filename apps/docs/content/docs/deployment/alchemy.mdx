@@ -1,0 +1,164 @@
+---
+title: Alchemy v2
+description: Declarative Alchemy v2 resource graphs, Effect Layer scaffolding, and deployments
+icon: flask-conical
+---
+
+import { Callout } from "fumadocs-ui/components/callout";
+import { Steps, Step } from "fumadocs-ui/components/steps";
+
+The standalone [Alchemy v2 module](https://github.com/darkmatter/stackpanel-registry/tree/main/modules/alchemy) wires [Alchemy v2](https://v2.alchemy.run/) into Stackpanel with a fixed-point Nix resource graph, `shadcn`-style selective TypeScript scaffolding, live dev workflows, and Studio panels.
+
+## Design Principles
+
+- **Ejecting = removing Stackpanel.** Generated files (`alchemy.run.ts`, `alchemy/resources/*.ts`, `alchemy/providers/*.ts`) are plain, committed Alchemy v2 + Effect v4 TypeScript with zero `@stackpanel/*` runtime imports. CI runs `bunx alchemy deploy ./alchemy.run.ts` without Nix.
+- **Fixed point in Nix → Effect `Layer` graph in TypeScript.** Declare resources in `alchemy.resources.*` (or let `apps.<app>.framework.*` derive them automatically) and reference outputs via `res.db.out.connectionUri` without manual ordering. Shared resources compile into `Context.Service` + `Layer.effect` (auto-memoized and statically typechecked by `tsgo`).
+- **`shadcn`-style selective scaffolding.** By default (`alchemy.codegenMode = "explicit"`), `alchemy:generate` creates missing files without clobbering files you refactored. Preview changes with `--diff`, regenerate one target with `--only resources/web --overwrite`, or opt specific targets into `"auto"` / `"once"` / `"off"`.
+
+## Quick Start
+
+<Steps>
+<Step>
+
+### Add the flake input
+
+Add `alchemy` from `stackpanel-registry` to your root `flake.nix`:
+
+```nix
+{
+  inputs = {
+    stackpanel.url = "github:darkmatter/stackpanel";
+    alchemy.url = "github:darkmatter/stackpanel-registry?dir=modules/alchemy";
+  };
+}
+```
+
+</Step>
+<Step>
+
+### Configure apps and resources in `.stack/config.nix`
+
+```nix
+{ config, ... }:
+let
+  a = config.alchemy.lib;
+  res = config.alchemy.resources;
+in
+{
+  modules.alchemy.enable = true;
+
+  apps.web = {
+    path = "apps/web";
+    framework.waku.enable = true;
+    env.BETTER_AUTH_SECRET = {
+      sops = "/shared/better-auth-secret";
+      required = true;
+    };
+    deployment = {
+      enable = true;
+      backend = "alchemy";
+      host = "cloudflare";
+      alchemy = {
+        domain = "example.com";
+        stagingDomain = "staging.example.com";
+      };
+    };
+  };
+
+  alchemy = {
+    stateBackend = "cloudflare";
+    codegenMode = "explicit";
+    devEnable = true; # opt-in `alchemy-dev` process-compose service (`devAutoStart = false`)
+
+    resources = {
+      db = {
+        kind = "component";
+        provider = "neon";
+        construct = "NeonProject";
+        id = "Postgres";
+        props = {
+          region = "aws-us-east-1";
+          pgVersion = 17;
+        };
+      };
+
+      uploads = {
+        provider = "cloudflare";
+        construct = "R2.Bucket";
+        id = "Uploads";
+      };
+
+      # Augment the auto-derived `web` app resource with bindings from sibling resources
+      web.props.env = {
+        UPLOADS = res.uploads;
+        DATABASE_URL = a.redacted res.db.out.connectionUri;
+      };
+    };
+
+    outputs.dbUrl = res.db.out.connectionUri;
+  };
+}
+```
+
+</Step>
+<Step>
+
+### Generate scaffolds and deploy
+
+```bash
+alchemy:generate                                  # create missing files (never clobbers edits)
+alchemy:generate --status                         # inspect synced / customized / missing targets
+alchemy:generate --diff                           # preview unified diff against .stack/config.nix
+alchemy:generate --only resources/web --overwrite # regenerate a single target
+
+alchemy:plan staging                              # preview changes
+stack deploy web --env staging                    # deploy a single app (`--include` scoped)
+alchemy:deploy prod                               # deploy full stack
+alchemy:dev                                       # live dev loop against cloud resources
+```
+
+</Step>
+</Steps>
+
+## Symbolic Expression Helpers (`config.alchemy.lib`)
+
+Use `a = config.alchemy.lib` and `res = config.alchemy.resources` inside `props` and `outputs`:
+
+| Helper | Emits |
+| --- | --- |
+| `res.<id>` | Yields the sibling `Context.Service` binding |
+| `res.<id>.out.<attr>` | Output attribute access (auto-creates a `Layer` edge) |
+| `a.redacted expr` | `Redacted.make(...)` (or `Output.map(..., Redacted.make)` for outputs) |
+| `a.env "NAME"` / `a.envDefault "NAME" "val"` | `process.env.NAME ?? ""` / `process.env.NAME ?? "val"` |
+| `a.stage` | Current `Alchemy.Stage` |
+| `a.template [ "app-" a.stage ]` | `` `app-${stage}` `` |
+| `a.byStage { production = "..."; default = null; }` | Stage conditional expression |
+| `a.raw "tsExpr"` | Escape hatch for raw TypeScript expressions |
+
+## Bundled Providers & Framework Adapters
+
+Built-in provider modules live under `modules/alchemy/nix/providers/` and follow the same public contract as third-party modules:
+
+- **NPM providers:** `aws` (`@alchemy.run/aws`), `cloudflare` (`@alchemy.run/cloudflare` + 13 framework adapters including `waku`, `tanstack-start`, `nextjs`, `vite`, `astro`, `sveltekit`, `nuxt`, `static-site`, `vinext`, `vocs`, `foldkit`, `hono`, `worker`), `docker` (`@alchemy.run/docker`), `github` (`@alchemy.run/github`), `neon` (`@alchemy.run/neon`).
+- **Scaffolded custom providers:**
+  - `upstash` — scaffolds standalone `alchemy/providers/upstash-redis.ts` (`UpstashRedis` + `UpstashRedisProvider()`) and contributes `UPSTASH_EMAIL` / `UPSTASH_API_KEY` to `envs.deploy`.
+  - `aws-ec2` — scaffolds `alchemy/providers/ec2-instance.ts` + `ec2-lifecycle.ts` (`Ec2Instance` + `Ec2InstanceProvider()` via `@distilled.cloud/aws/ec2`), chained onto `AWS.providers()` with `Layer.provideMerge`.
+
+## Extending with Custom Providers & Components
+
+External Stackpanel modules plug directly into the fixed point without modifying `modules/alchemy`:
+
+- **`stackpanel.alchemy.providers.<id>`** — register an NPM provider (`package`) or a scaffolded custom provider (`localModule`, `files`, `dependsOn`, `requiredPackages`, `deployEnvs`).
+- **`stackpanel.alchemy.adapters."<host>:<framework>"`** — map a framework to an Alchemy construct. Framework modules can also emit `deployMetadata.alchemy = { provider, construct, props }`.
+- **`stackpanel.alchemy.resources.<id>`** — contribute default resources (`lib.mkDefault`), or emit multi-file custom components via `emit` + `extraFiles`.
+
+<Callout type="info">
+  **Editor IntelliSense:** Stackpanel's generated `.vscode/settings.json` and `.zed/settings.json` expose the full evaluated `stackpanelOptions` tree to `nixd`, giving completion, hover docs, and go-to-definition across `alchemy.*`, `alchemy.resources.<id>.*`, `alchemy.providers.<id>.*`, and `apps.<app>.deployment.alchemy.*`.
+</Callout>
+
+## Related
+
+- [Deployment Overview](./)
+- [Cloudflare](./cloudflare)
+- [Infrastructure](./infrastructure)
+- [Internal Alchemy Reference](../internal/alchemy)

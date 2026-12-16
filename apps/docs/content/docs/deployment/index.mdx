@@ -27,10 +27,11 @@ An app is deployable when:
 
 ## What Runs Where
 
-| Host | Provisioning path | Notes |
-|------|-------------------|-------|
-| `cloudflare` | `infra:deploy` (Alchemy infra module) | Framework × host maps to a Cloudflare Alchemy resource |
-| `fly` | Fly module workflow (`flyctl`, generated `fly.toml`) | Container-based deploy flow; not managed by infra deployment module |
+| Host / Backend | Provisioning path | Notes |
+|----------------|-------------------|-------|
+| `alchemy` (e.g. Cloudflare, AWS, Neon, Upstash, Docker) | Standalone [Alchemy v2 module](./alchemy) (`alchemy:generate`, `stack deploy <app>`) | Fixed-point Nix resource graph → standalone Effect v4 + Alchemy v2 files |
+| `cloudflare` (legacy `infra`) | `infra:deploy` (Alchemy v2 infra module) | Provisioned alongside AWS/Neon/Upstash infra in `packages/gen/infra` |
+| `fly` | Fly module workflow (`flyctl`, generated `fly.toml`) | Container-based deploy flow |
 
 <Callout type="info">
 The infra deployment module currently provisions Cloudflare apps only. Fly apps are handled by the Fly deployment module.
@@ -73,19 +74,22 @@ The infra deployment module currently provisions Cloudflare apps only. Fly apps 
 ## Provider Guides
 
 <Cards>
+  <Card title="Alchemy v2" href="./alchemy">
+    Declarative resource graphs, Effect Layer scaffolding, and `stack deploy`
+  </Card>
   <Card title="Cloudflare" href="./cloudflare">
-    Configure per-app Cloudflare options and deploy with `infra:deploy`
+    Configure per-app Cloudflare Workers & Websites with Alchemy v2
   </Card>
   <Card title="Fly.io" href="./fly">
     Generate `fly.toml`, use wrapped `fly-<app>` commands, and deploy containers
   </Card>
   <Card title="Infrastructure" href="./infrastructure">
-    Understand infra modules, Alchemy generation, stages, and output sync
+    Understand infra modules, Alchemy v2 generation, stages, and output sync
   </Card>
   <Card title="Machines" href="./machines">
     Define machine inventory for Colmena and infrastructure-aware workflows
   </Card>
   <Card title="Writing Infra Modules" href="./infra-modules">
-    Scaffold and develop custom Alchemy modules for the infra system
+    Scaffold and develop custom Alchemy v2 modules for the infra system
   </Card>
 </Cards>

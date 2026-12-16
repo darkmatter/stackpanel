@@ -7,15 +7,19 @@ icon: layers
 import { Callout } from "fumadocs-ui/components/callout";
 import { Steps, Step } from "fumadocs-ui/components/steps";
 
-Stackpanel includes a modular infrastructure provisioning system built on [Alchemy](https://alchemy.run). It provisions AWS resources (IAM roles, KMS keys, OIDC providers), databases (Neon), caches (Upstash), deployment targets (Cloudflare Workers), and machine inventories -- all declared in Nix and deployed with a single command.
+Stackpanel includes a modular infrastructure provisioning system built on [Alchemy v2](https://v2.alchemy.run/) and Effect v4. It provisions AWS resources (IAM roles, KMS keys, OIDC providers, EC2 instances), databases (Neon / Docker), caches (Upstash / Docker), deployment targets (Cloudflare Workers), and machine inventories — all declared in Nix and deployed with a single command.
+
+<Callout type="info">
+  For new app stacks and composable Effect `Layer` resource graphs with `shadcn`-style selective regeneration, see the standalone [Alchemy v2 module](./alchemy).
+</Callout>
 
 ## How It Works
 
 The infra system has three parts:
 
 1. **Nix modules** declare what infrastructure you need (`.stack/config.nix`)
-2. **Code generation** produces TypeScript modules in `packages/infra/` with typed inputs
-3. **Alchemy runtime** provisions the actual cloud resources when you run `infra:deploy`
+2. **Code generation** produces TypeScript modules in `packages/gen/infra/` with typed inputs
+3. **Alchemy v2 runtime** provisions the actual cloud resources when you run `infra:deploy`
 
 Infrastructure outputs (ARNs, URLs, keys) are synced back to your storage backend (SOPS, SSM, or Chamber) so other parts of your stack can reference them.
 
@@ -73,7 +77,7 @@ stackpanel.infra.database = {
 
 ```bash
 # Reload to pick up config changes
-exit && nix develop --impure
+exit && nix develop
 
 # Deploy all infrastructure
 infra:deploy
@@ -101,7 +105,7 @@ infra:deploy
 infra:deploy
 ```
 
-This runs `alchemy deploy` in the generated `packages/infra/` directory. Alchemy evaluates each module, creates or updates resources, and writes state to its `.alchemy/` directory.
+This runs `alchemy deploy` in the generated `packages/gen/infra/` directory. Alchemy v2 evaluates each Effect module, creates or updates resources, and writes state to the configured state store (Cloudflare state or local `.alchemy/`).
 
 ### Adopting Existing Resources
 
@@ -314,10 +318,10 @@ Fly deployment is handled separately by the Fly deployment module (`flyctl` + ge
 
 ## Generated Files
 
-The infra system generates a complete TypeScript package at `packages/infra/`:
+The infra system generates a complete TypeScript package at `packages/gen/infra/`:
 
 ```
-packages/infra/
+packages/gen/infra/
   alchemy.run.ts          # Orchestrator (imports all modules, syncs outputs)
   package.json            # Dependencies from all active modules
   tsconfig.json           # TypeScript config
@@ -373,7 +377,7 @@ infra:deploy --adopt
 
 ### "Resource already exists" Alchemy error
 
-This is different from the AWS error above. It means the Alchemy resource type is registered twice. This can happen if you have conflicting Alchemy versions. Check `packages/infra/package.json` and ensure a single `alchemy` version.
+This is different from the AWS error above. It means the Alchemy resource type is registered twice. This can happen if you have conflicting Alchemy versions. Check `packages/gen/infra/package.json` and ensure a single `alchemy` version.
 
 ### Outputs not showing up after deploy
 

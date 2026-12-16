@@ -6,15 +6,15 @@ icon: workflow
 
 import { Callout } from "fumadocs-ui/components/callout";
 
-The **Alchemy** Production Stack ships a maintained Nix flake that wires the [Alchemy](https://distilled.cloud) resource graph into your Stackpanel project. You declare resources in TypeScript, Stackpanel handles the deploy machinery, and we maintain the modules so you don't have to.
+The **Alchemy** Production Stack builds on the standalone [Alchemy v2](https://v2.alchemy.run/) registry module (`github:darkmatter/stackpanel-registry?dir=modules/alchemy`). You declare a fixed-point resource graph in Nix, scaffold plain Effect v4 + Alchemy v2 TypeScript (`alchemy:generate`), and deploy with zero `@stackpanel/*` runtime dependencies.
 
 ## What's in the flake
 
-- **Per-app modules** that auto-wire your apps: `apps.<myapp>.alchemy.cloudflareWorker.enable = true` is enough to get a deploy.
-- **Provider modules** for Cloudflare (Workers, Pages, R2, KV, Durable Objects, Queues, Hyperdrive), AWS (Lambda, S3, DynamoDB, IAM, KMS, ECR), Vercel, GitHub, and Stripe.
-- **State storage** wired to filesystem (dev), S3 / R2 (staging + prod), or DO (per-PR preview environments).
-- **Secrets bridge** that pulls SOPS-encrypted variables from your Stackpanel project and provisions them as worker bindings, env vars, or Secret resources.
-- **Per-PR preview environments** — each PR branch deploys to a uniquely named stage and tears down on PR close.
+- **Auto-derived app resources** — set `deployment.backend = "alchemy"` and `deployment.host = "cloudflare"` on any app with a framework enabled (`waku`, `tanstack-start`, `nextjs`, `vite`, `astro`, `sveltekit`, `nuxt`, `hono`, etc.) to scaffold the matching Alchemy v2 construct automatically.
+- **Bundled & custom providers** — `aws`, `aws-ec2` (custom `@distilled.cloud/aws` EC2 provider), `cloudflare`, `docker`, `github`, `neon`, and `upstash` (custom Upstash Redis provider), plus extensible `stackpanel.alchemy.providers.<id>` for third-party modules.
+- **State storage** — wired to Cloudflare state (`Cloudflare.state()`), local state, or custom provider state Layers.
+- **Secrets bridge** — reads SOPS-encrypted `apps.<app>.env` entries and emits `Redacted.make(process.env.KEY ?? "")` bindings automatically.
+- **Per-stage deployments & live dev** — `alchemy:plan`, `alchemy:deploy`, `alchemy:drift`, `alchemy:destroy` (with `protectDestroy` guards), `alchemy:dev`, and an opt-in `alchemy-dev` `process-compose` service.
 
 ## Installation
 
@@ -24,22 +24,21 @@ Add the flake input to your root `flake.nix`:
 {
   inputs = {
     stackpanel.url = "github:darkmatter/stackpanel";
-    stack-alchemy.url = "github:darkmatter/stack-alchemy";
+    alchemy.url = "github:darkmatter/stackpanel-registry?dir=modules/alchemy";
   };
 }
 ```
 
-Then enable the stack in `.stack/config.nix`:
+Then enable the module in `.stack/config.nix`:
 
 ```nix
 {
-  stackpanel.stacks.alchemy = {
-    enable = true;
-    branch = "stable";  # community | stable | early
-    state = {
-      kind = "r2";
-      bucket = "acme-alchemy-state";
-    };
+  modules.alchemy.enable = true;
+
+  alchemy = {
+    stateBackend = "cloudflare";
+    codegenMode = "explicit"; # shadcn-style on-demand generation via `alchemy:generate`
+    devEnable = true;
   };
 }
 ```
@@ -47,26 +46,58 @@ Then enable the stack in `.stack/config.nix`:
 ## A minimal example
 
 ```nix
+{ config, ... }:
+let
+  a = config.alchemy.lib;
+  res = config.alchemy.resources;
+in
 {
-  stackpanel.apps.web = {
+  modules.alchemy.enable = true;
+
+  apps.web = {
     path = "apps/web";
     framework.tanstack-start.enable = true;
 
-    alchemy.cloudflareWorker = {
+    deployment = {
       enable = true;
-      domain = "app.acme.com";
-      previewDomain = "*.preview.acme.dev";
-      bindings = {
-        DB = { kind = "hyperdrive"; project = "acme-prod"; };
-        SESSIONS = { kind = "kv"; namespace = "sessions"; };
-        UPLOADS = { kind = "r2"; bucket = "acme-uploads"; };
+      backend = "alchemy";
+      host = "cloudflare";
+      alchemy = {
+        domain = "app.acme.com";
+        stagingDomain = "staging.acme.com";
       };
+    };
+  };
+
+  alchemy.resources = {
+    uploads = {
+      provider = "cloudflare";
+      construct = "R2.Bucket";
+      id = "Uploads";
+    };
+
+    cache = {
+      provider = "upstash";
+      construct = "UpstashRedis";
+      id = "Cache";
+      props = {
+        name = a.template [ "acme-" a.stage ];
+        primaryRegion = "us-east-1";
+        email = a.env "UPSTASH_EMAIL";
+        apiKey = a.redacted (a.env "UPSTASH_API_KEY");
+      };
+    };
+
+    web.props.env = {
+      UPLOADS = res.uploads;
+      REDIS_ENDPOINT = res.cache.out.endpoint;
+      REDIS_TOKEN = res.cache.out.restToken;
     };
   };
 }
 ```
 
-That's it. Stackpanel generates the Alchemy script, wires bindings to env vars in your `@gen/env/web` package, and gives you `bun run deploy:web` (and a per-PR preview pipeline in CI).
+Run `alchemy:generate` to scaffold `alchemy.run.ts` and `alchemy/resources/*.ts`, then deploy with `stack deploy web` or `alchemy:deploy prod`.
 
 ## What we maintain
 
@@ -100,5 +131,6 @@ See [the SLA matrix](./#pricing) for patch turnaround by tier.
 ## Related
 
 - [Production Stacks overview](./)
+- [Deployment / Alchemy v2](../deployment/alchemy)
 - [Deployment / Cloudflare](../deployment/cloudflare)
 - [Deployment / Containers](../deployment/containers)
