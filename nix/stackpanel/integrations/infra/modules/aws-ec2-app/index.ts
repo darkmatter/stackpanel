@@ -9,14 +9,25 @@
 //   - ECR repository + GitHub OIDC push role
 //   - SSM parameter wiring (env file generation)
 //   - Machine inventory for Colmena
+//
+// AMIs and the default network are looked up while the stack is planned.
 // ==============================================================================
-import AWS from "alchemy/aws/control";
-import Infra from "@stackpanel/infra";
+import * as AWS from "@alchemy.run/aws";
+import type { Input } from "alchemy";
+import type { PolicyDocument } from "@alchemy.run/aws/IAM/Policy";
+import * as Effect from "effect/Effect";
+import * as Infra from "@stackpanel/infra";
+import {
+  defaultNetwork,
+  environment,
+  nixosImage,
+  type RuleConfig,
+  toSecurityGroupRules,
+  ubuntuImage,
+} from "@stackpanel/infra/aws";
 import { Ec2Instance } from "@stackpanel/infra/resources/ec2-instance";
-import { IamInstanceProfile } from "@stackpanel/infra/resources/iam-instance-profile";
-import { IamRole } from "@stackpanel/infra/resources/iam-role";
-import { KeyPair } from "@stackpanel/infra/resources/key-pair";
-import { SecurityGroup } from "@stackpanel/infra/resources/security-group";
+
+type ListenerArn = AWS.ELBv2.Listener["Attributes"]["listenerArn"];
 
 // =============================================================================
 // Types
@@ -34,16 +45,6 @@ interface MachineMeta {
   targetEnv?: string | null;
   arch?: string | null;
   ssh?: SshConfig;
-}
-
-interface RuleConfig {
-  fromPort: number;
-  toPort: number;
-  protocol?: string;
-  cidrBlocks?: string[];
-  ipv6CidrBlocks?: string[];
-  securityGroupIds?: string[];
-  description?: string | null;
 }
 
 interface SecurityGroupConfig {
@@ -65,13 +66,13 @@ interface KeyPairConfig {
 
 interface InlinePolicy {
   name: string;
-  document: Record<string, unknown>;
+  document: PolicyDocument;
 }
 
 interface IamConfig {
   enable?: boolean;
   roleName?: string | null;
-  assumeRolePolicy?: Record<string, unknown> | null;
+  assumeRolePolicy?: PolicyDocument | null;
   managedPolicyArns?: string[];
   inlinePolicies?: InlinePolicy[];
   tags?: Record<string, string>;
@@ -205,49 +206,10 @@ interface AwsEc2AppInputs {
 }
 
 // =============================================================================
-// Init
-// =============================================================================
-
-const infra = new Infra("aws-ec2-app");
-const inputs = infra.inputs<AwsEc2AppInputs>(
-  process.env.STACKPANEL_INFRA_INPUTS_OVERRIDES,
-);
-
-const defaults = inputs.defaults ?? {};
-
-const { EC2Client, DescribeVpcsCommand, DescribeSubnetsCommand, DescribeImagesCommand } =
-  await import("@aws-sdk/client-ec2");
-
-const awsRegion = process.env.AWS_REGION ?? process.env.AWS_DEFAULT_REGION;
-const ec2Client = new EC2Client(awsRegion ? { region: awsRegion } : {});
-
-// =============================================================================
 // Helpers
 // =============================================================================
 
-async function resolveDefaultNetwork(): Promise<{ vpcId: string; subnetIds: string[] }> {
-  const vpcs = await ec2Client.send(
-    new DescribeVpcsCommand({
-      Filters: [{ Name: "isDefault", Values: ["true"] }],
-    }),
-  );
-  const vpcId = vpcs.Vpcs?.[0]?.VpcId;
-  if (!vpcId) {
-    throw new Error("aws-ec2-app: unable to resolve default VPC");
-  }
-  const subnets = await ec2Client.send(
-    new DescribeSubnetsCommand({
-      Filters: [{ Name: "vpc-id", Values: [vpcId] }],
-    }),
-  );
-  const subnetIds = (subnets.Subnets ?? [])
-    .map((subnet) => subnet.SubnetId)
-    .filter((id): id is string => Boolean(id));
-  if (subnetIds.length === 0) {
-    throw new Error("aws-ec2-app: unable to resolve default subnets");
-  }
-  return { vpcId, subnetIds };
-}
+const infra = Infra.make("aws-ec2-app");
 
 function pickList<T>(...lists: Array<T[] | undefined | null>): T[] {
   for (const list of lists) {
@@ -289,138 +251,15 @@ function mergeMachineMeta(...sources: Array<MachineMeta | undefined>): MachineMe
   return result;
 }
 
-function toAwsTags(tags?: Record<string, string>) {
-  if (!tags || Object.keys(tags).length === 0) {
-    return undefined;
-  }
-
-  return Object.entries(tags).map(([Key, Value]) => ({
-    Key,
-    Value,
-  }));
-}
-
 function sanitizeAwsName(name: string, maxLength = 32) {
   return name.replace(/[^a-zA-Z0-9-]/g, "-").slice(0, maxLength);
 }
 
-function buildAlbTargets(instanceIds: string[], port?: number) {
-  return instanceIds.map((Id) => ({
-    Id,
-    ...(port === undefined ? {} : { Port: port }),
-  }));
-}
-
-function buildSecurityGroupIngressResources(
-  groupId: string,
-  rules: RuleConfig[],
-) {
-  return rules.flatMap((rule) => [
-    ...(rule.cidrBlocks ?? []).map((cidr) => ({
-      GroupId: groupId,
-      IpProtocol: rule.protocol ?? "tcp",
-      FromPort: rule.fromPort,
-      ToPort: rule.toPort,
-      Description: rule.description ?? undefined,
-      CidrIp: cidr,
-    })),
-    ...(rule.ipv6CidrBlocks ?? []).map((cidr) => ({
-      GroupId: groupId,
-      IpProtocol: rule.protocol ?? "tcp",
-      FromPort: rule.fromPort,
-      ToPort: rule.toPort,
-      Description: rule.description ?? undefined,
-      CidrIpv6: cidr,
-    })),
-    ...(rule.securityGroupIds ?? []).map((securityGroupId) => ({
-      GroupId: groupId,
-      IpProtocol: rule.protocol ?? "tcp",
-      FromPort: rule.fromPort,
-      ToPort: rule.toPort,
-      Description: rule.description ?? undefined,
-      SourceSecurityGroupId: securityGroupId,
-    })),
-  ]);
-}
-
-function buildSecurityGroupEgressResources(
-  groupId: string,
-  rules: RuleConfig[],
-) {
-  return rules.flatMap((rule) => [
-    ...(rule.cidrBlocks ?? []).map((cidr) => ({
-      GroupId: groupId,
-      IpProtocol: rule.protocol ?? "tcp",
-      FromPort: rule.fromPort,
-      ToPort: rule.toPort,
-      Description: rule.description ?? undefined,
-      CidrIp: cidr,
-    })),
-    ...(rule.ipv6CidrBlocks ?? []).map((cidr) => ({
-      GroupId: groupId,
-      IpProtocol: rule.protocol ?? "tcp",
-      FromPort: rule.fromPort,
-      ToPort: rule.toPort,
-      Description: rule.description ?? undefined,
-      CidrIpv6: cidr,
-    })),
-    ...(rule.securityGroupIds ?? []).map((securityGroupId) => ({
-      GroupId: groupId,
-      IpProtocol: rule.protocol ?? "tcp",
-      FromPort: rule.fromPort,
-      ToPort: rule.toPort,
-      Description: rule.description ?? undefined,
-      DestinationSecurityGroupId: securityGroupId,
-    })),
-  ]);
-}
-
-async function resolveAmi(
-  explicitAmi: string | null | undefined,
-  osType: "ubuntu" | "nixos",
-  nixos?: NixosConfig,
-): Promise<string> {
-  if (explicitAmi) return explicitAmi;
-
-  if (osType === "nixos") {
-    if (nixos?.amiId) return nixos.amiId;
-    const images = await ec2Client.send(
-      new DescribeImagesCommand({
-        Owners: ["535002876703"],
-        Filters: [
-          { Name: "name", Values: ["determinate/nixos/epoch-1/*"] },
-          { Name: "architecture", Values: ["x86_64"] },
-          { Name: "state", Values: ["available"] },
-        ],
-      }),
-    );
-    const sorted = (images.Images ?? []).sort((a, b) =>
-      (b.CreationDate ?? "").localeCompare(a.CreationDate ?? ""),
-    );
-    const imageId = sorted[0]?.ImageId;
-    if (!imageId) throw new Error("aws-ec2-app: no NixOS AMI found");
-    return imageId;
-  }
-
-  const images = await ec2Client.send(
-    new DescribeImagesCommand({
-      Owners: ["099720109477"],
-      Filters: [
-        {
-          Name: "name",
-          Values: ["ubuntu/images/hvm-ssd-gp3/ubuntu-noble-24.04-amd64-server-*"],
-        },
-        { Name: "state", Values: ["available"] },
-      ],
-    }),
-  );
-  const sorted = (images.Images ?? []).sort((a, b) =>
-    (b.CreationDate ?? "").localeCompare(a.CreationDate ?? ""),
-  );
-  const imageId = sorted[0]?.ImageId;
-  if (!imageId) throw new Error("aws-ec2-app: no Ubuntu AMI found");
-  return imageId;
-}
+const resolveAmi = (explicitAmi: string | null | undefined, osType: "ubuntu" | "nixos", nixos?: NixosConfig) => {
+  if (explicitAmi) return Effect.succeed(explicitAmi);
+  if (osType === "nixos") return nixos?.amiId ? Effect.succeed(nixos.amiId) : nixosImage();
+  return ubuntuImage;
+};
 
 function buildNixosUserData(nixos?: NixosConfig): string | null {
   if (!nixos?.flakeUrl || !nixos?.hostConfig) return null;
@@ -439,270 +278,232 @@ echo "[+] NixOS configuration applied successfully"
 `;
 }
 
-async function getAccountId(): Promise<string> {
-  const { STSClient, GetCallerIdentityCommand } = await import("@aws-sdk/client-sts");
-  const client = new STSClient(awsRegion ? { region: awsRegion } : {});
-  const identity = await client.send(new GetCallerIdentityCommand({}));
-  return identity.Account!;
+const ALL_TRAFFIC: RuleConfig[] = [
+  { fromPort: 0, toPort: 0, protocol: "-1", cidrBlocks: ["0.0.0.0/0"], ipv6CidrBlocks: ["::/0"] },
+];
+
+const EC2_ASSUME_ROLE_POLICY: PolicyDocument = {
+  Version: "2012-10-17",
+  Statement: [
+    {
+      Effect: "Allow",
+      Principal: { Service: "ec2.amazonaws.com" },
+      Action: ["sts:AssumeRole"],
+    },
+  ],
+};
+
+const DEFAULT_ECR_LIFECYCLE_POLICY = JSON.stringify({
+  rules: [
+    {
+      rulePriority: 1,
+      description: "Keep last 50 images",
+      selection: {
+        tagStatus: "any",
+        countType: "imageCountMoreThan",
+        countNumber: 50,
+      },
+      action: { type: "expire" },
+    },
+  ],
+});
+
+// =============================================================================
+// Per-app provisioning
+// =============================================================================
+
+interface AppContext {
+  readonly accountId: string;
+  readonly region: string;
+  readonly defaultNetwork: { vpcId: string; subnetIds: string[] };
+  readonly defaults: AppConfig;
 }
 
-// =============================================================================
-// Resolve network
-// =============================================================================
+const provisionApp = (appName: string, appConfig: AppConfig, ctx: AppContext) =>
+  Effect.gen(function* () {
+    const { defaults } = ctx;
+    const appSecurityGroup = { ...defaults.securityGroup, ...appConfig.securityGroup };
+    const appKeyPair = { ...defaults.keyPair, ...appConfig.keyPair };
+    const appIam = { ...defaults.iam, ...appConfig.iam };
+    const appAlb = { ...defaults.alb, ...appConfig.alb };
+    const appEcr = { ...defaults.ecr, ...appConfig.ecr };
+    const appSsm = { ...defaults.ssm, ...appConfig.ssm };
 
-const defaultNetwork = await resolveDefaultNetwork();
-
-// =============================================================================
-// Outputs
-// =============================================================================
-
-const instanceIds: Record<string, string> = {};
-const publicIps: Record<string, string> = {};
-const privateIps: Record<string, string> = {};
-const publicDns: Record<string, string> = {};
-const machines: Record<string, Record<string, unknown>> = {};
-const albOutputs: Record<string, Record<string, unknown>> = {};
-const ecrOutputs: Record<string, Record<string, unknown>> = {};
-const ssmOutputs: Record<string, Record<string, unknown>> = {};
-
-// =============================================================================
-// Per-app loop
-// =============================================================================
-
-for (const [appName, appConfig] of Object.entries(inputs.apps ?? {})) {
-  const appSecurityGroup = { ...defaults.securityGroup, ...appConfig.securityGroup };
-  const appKeyPair = { ...defaults.keyPair, ...appConfig.keyPair };
-  const appIam = { ...defaults.iam, ...appConfig.iam };
-  const appAlb = { ...defaults.alb, ...appConfig.alb };
-  const appEcr = { ...defaults.ecr, ...appConfig.ecr };
-  const appSsm = { ...defaults.ssm, ...appConfig.ssm };
-
-  const vpcId = appConfig.vpcId ?? defaults.vpcId ?? defaultNetwork.vpcId;
-  const subnetIds = pickList(appConfig.subnetIds, defaults.subnetIds, defaultNetwork.subnetIds);
-  if (subnetIds.length === 0) {
-    throw new Error(`aws-ec2-app: no subnet IDs available for ${appName}`);
-  }
-
-  // ---------------------------------------------------------------------------
-  // Security group
-  // ---------------------------------------------------------------------------
-  let securityGroupIds = pickList(appConfig.securityGroupIds, defaults.securityGroupIds);
-  if (appSecurityGroup?.create) {
-    const sgName = appSecurityGroup.name ?? `${appName}-sg`;
-    const ingressRules = appSecurityGroup.ingress ?? [];
-    const egressRules =
-      (appSecurityGroup.egress ?? []).length > 0
-        ? appSecurityGroup.egress
-        : [
-            {
-              fromPort: 0,
-              toPort: 0,
-              protocol: "-1",
-              cidrBlocks: ["0.0.0.0/0"],
-              ipv6CidrBlocks: ["::/0"],
-            },
-          ];
-    const sg = await SecurityGroup(infra.id(`${appName}-sg`), {
-      name: sgName,
-      description: appSecurityGroup.description ?? sgName,
-      vpcId,
-      ingress: ingressRules,
-      egress: egressRules ?? [],
-      tags: mergeTags(defaults.tags, appConfig.tags, appSecurityGroup.tags),
-    });
-    securityGroupIds = [sg.groupId];
-  }
-
-  // ---------------------------------------------------------------------------
-  // Key pair
-  // ---------------------------------------------------------------------------
-  let keyName = appConfig.keyName ?? defaults.keyName ?? null;
-  if (appKeyPair?.create) {
-    if (!appKeyPair.name || !appKeyPair.publicKey) {
-      throw new Error(`aws-ec2-app: key pair name and public key required for ${appName}`);
+    const vpcId = appConfig.vpcId ?? defaults.vpcId ?? ctx.defaultNetwork.vpcId;
+    const subnetIds = pickList(appConfig.subnetIds, defaults.subnetIds, ctx.defaultNetwork.subnetIds);
+    if (subnetIds.length === 0) {
+      return yield* Effect.die(new Error(`aws-ec2-app: no subnet IDs available for ${appName}`));
     }
-    const keyPair = await KeyPair(infra.id(`${appName}-key`), {
-      keyName: appKeyPair.name,
-      publicKey: appKeyPair.publicKey,
-      tags: appKeyPair.tags,
-    });
-    keyName = keyPair.keyName;
-  }
+    const appTags = mergeTags(defaults.tags, appConfig.tags);
 
-  // ---------------------------------------------------------------------------
-  // IAM role + instance profile
-  // ---------------------------------------------------------------------------
-  let iamInstanceProfile = appConfig.iamInstanceProfile ?? defaults.iamInstanceProfile ?? null;
-  if (appIam?.enable) {
-    const roleName = appIam.roleName ?? `${appName}-role`;
-    const role = await IamRole(infra.id(`${appName}-role`), {
-      roleName,
-      assumeRolePolicy: appIam.assumeRolePolicy ?? {
-        Version: "2012-10-17",
-        Statement: [
-          {
-            Effect: "Allow",
-            Principal: { Service: "ec2.amazonaws.com" },
-            Action: "sts:AssumeRole",
-          },
-        ],
-      },
-      description: `EC2 role for ${appName}`,
-      tags: appIam.tags,
-      managedPolicyArns: appIam.managedPolicyArns,
-      policies: (appIam.inlinePolicies ?? []).map((policy) => ({
-        policyName: policy.name,
-        policyDocument: policy.document,
-      })),
-    });
-    const profileName = appIam.instanceProfileName ?? `${roleName}-profile`;
-    await IamInstanceProfile(infra.id(`${appName}-profile`), {
-      name: profileName,
-      roleName: role.roleName,
-      tags: appIam.tags,
-    });
-    iamInstanceProfile = profileName;
-  }
-
-  // ---------------------------------------------------------------------------
-  // SSM parameters
-  // ---------------------------------------------------------------------------
-  if (appSsm?.enable) {
-    const prefix = appSsm.pathPrefix ?? `/${appName}`;
-    const allParams = {
-      ...(appSsm.parameters ?? {}),
-      ...(appSsm.secureParameters ?? {}),
-    };
-    const secureKeys = new Set(Object.keys(appSsm.secureParameters ?? {}));
-
-    for (const [key, value] of Object.entries(allParams)) {
-      const paramName = `${prefix}/${key}`;
-      await AWS.SSM.Parameter(infra.id(`${appName}-ssm-${key.toLowerCase()}`), {
-        Name: paramName,
-        Value: value,
-        Type: secureKeys.has(key) ? "SecureString" : "String",
-        adopt: true,
+    // -------------------------------------------------------------------------
+    // Security group
+    // -------------------------------------------------------------------------
+    let securityGroupIds: Array<string | AWS.EC2.SecurityGroup["Attributes"]["groupId"]> = pickList(
+      appConfig.securityGroupIds,
+      defaults.securityGroupIds,
+    );
+    let securityGroupRef: { groupId: Input<string> } | undefined;
+    if (appSecurityGroup?.create) {
+      const sgName = appSecurityGroup.name ?? `${appName}-sg`;
+      const egressRules = (appSecurityGroup.egress ?? []).length > 0 ? appSecurityGroup.egress! : ALL_TRAFFIC;
+      securityGroupRef = yield* AWS.EC2.SecurityGroup(infra.id(`${appName}-sg`), {
+        groupName: sgName,
+        description: appSecurityGroup.description ?? sgName,
+        vpcId: vpcId as AWS.EC2.VpcId,
+        ingress: toSecurityGroupRules(appSecurityGroup.ingress ?? []),
+        egress: toSecurityGroupRules(egressRules),
+        tags: mergeTags(appTags, appSecurityGroup.tags),
       });
     }
 
-    ssmOutputs[appName] = {
-      pathPrefix: prefix,
-      parameterCount: Object.keys(allParams).length,
-      envFilePath: appSsm.envFilePath ?? `/etc/default/${appName}.env`,
-    };
-  }
+    // -------------------------------------------------------------------------
+    // Key pair
+    // -------------------------------------------------------------------------
+    let keyName: Input<string> | null = appConfig.keyName ?? defaults.keyName ?? null;
+    if (appKeyPair?.create) {
+      if (!appKeyPair.name || !appKeyPair.publicKey) {
+        return yield* Effect.die(new Error(`aws-ec2-app: key pair name and public key required for ${appName}`));
+      }
+      const keyPair = yield* AWS.EC2.KeyPair(infra.id(`${appName}-key`), {
+        keyName: appKeyPair.name,
+        publicKeyMaterial: appKeyPair.publicKey,
+        tags: appKeyPair.tags,
+      });
+      keyName = keyPair.keyName;
+    }
 
-  // ---------------------------------------------------------------------------
-  // ECR repository
-  // ---------------------------------------------------------------------------
-  if (appEcr?.enable) {
-    const repoName = appEcr.repoName ?? appName;
-    if (appEcr.create !== false) {
-      const defaultLifecyclePolicy = JSON.stringify({
-        rules: [
-          {
-            rulePriority: 1,
-            description: "Keep last 50 images",
-            selection: {
-              tagStatus: "any",
-              countType: "imageCountMoreThan",
-              countNumber: 50,
-            },
-            action: { type: "expire" },
-          },
-        ],
+    // -------------------------------------------------------------------------
+    // IAM role + instance profile
+    // -------------------------------------------------------------------------
+    let iamInstanceProfile: Input<string> | null = appConfig.iamInstanceProfile ?? defaults.iamInstanceProfile ?? null;
+    if (appIam?.enable) {
+      const roleName = appIam.roleName ?? `${appName}-role`;
+      const role = yield* AWS.IAM.Role(infra.id(`${appName}-role`), {
+        roleName,
+        assumeRolePolicyDocument: appIam.assumeRolePolicy ?? EC2_ASSUME_ROLE_POLICY,
+        description: `EC2 role for ${appName}`,
+        managedPolicyArns: appIam.managedPolicyArns ?? [],
+        inlinePolicies: Object.fromEntries(
+          (appIam.inlinePolicies ?? []).map((policy) => [policy.name, policy.document]),
+        ),
+        tags: appIam.tags,
       });
-      const repo = await AWS.ECR.Repository(infra.id(`${appName}-ecr`), {
-        RepositoryName: repoName,
-        ImageTagMutability: appEcr.imageTagMutability,
-        ImageScanningConfiguration: {
-          ScanOnPush: appEcr.scanOnPush ?? true,
-        },
-        LifecyclePolicy: {
-          LifecyclePolicyText: appEcr.lifecyclePolicy ?? defaultLifecyclePolicy,
-        },
-        EmptyOnDelete: true,
-        Tags: toAwsTags(mergeTags(defaults.tags, appConfig.tags)),
-        adopt: true,
+      const profile = yield* AWS.IAM.InstanceProfile(infra.id(`${appName}-profile`), {
+        instanceProfileName: appIam.instanceProfileName ?? `${roleName}-profile`,
+        roleName: role.roleName,
+        tags: appIam.tags,
       });
-      ecrOutputs[appName] = {
-        repositoryUrl: repo.RepositoryUri,
-        repositoryArn: repo.Arn,
-        repositoryName: repo.RepositoryName ?? repoName,
+      iamInstanceProfile = profile.instanceProfileName;
+    }
+
+    // -------------------------------------------------------------------------
+    // SSM parameters
+    // -------------------------------------------------------------------------
+    let ssmOutput: Record<string, unknown> | undefined;
+    if (appSsm?.enable) {
+      const prefix = appSsm.pathPrefix ?? `/${appName}`;
+      const allParams = {
+        ...(appSsm.parameters ?? {}),
+        ...(appSsm.secureParameters ?? {}),
+      };
+      const secureKeys = new Set(Object.keys(appSsm.secureParameters ?? {}));
+
+      yield* Effect.forEach(
+        Object.entries(allParams),
+        ([key, value]) =>
+          AWS.SSM.Parameter(infra.id(`${appName}-ssm-${key.toLowerCase()}`), {
+            name: `${prefix}/${key}`,
+            value,
+            type: secureKeys.has(key) ? "SecureString" : "String",
+          }),
+        { discard: true },
+      );
+
+      ssmOutput = {
+        pathPrefix: prefix,
+        parameterCount: Object.keys(allParams).length,
+        envFilePath: appSsm.envFilePath ?? `/etc/default/${appName}.env`,
       };
     }
 
-    // GitHub OIDC role for ECR push
-    const github = appEcr.github;
-    if (github?.enable) {
-      const accountId = await getAccountId();
-      let oidcProviderArn = github.oidcProviderArn ?? null;
-
-      if (!oidcProviderArn && github.createOidcProvider) {
-        const { GitHubOIDCProvider } = await import("alchemy/aws/oidc");
-        const oidc = await GitHubOIDCProvider(infra.id(`${appName}-oidc`), {});
-        oidcProviderArn = oidc.arn;
+    // -------------------------------------------------------------------------
+    // ECR repository + GitHub OIDC push role
+    // -------------------------------------------------------------------------
+    let ecrOutput: Record<string, unknown> | undefined;
+    if (appEcr?.enable) {
+      const repoName = appEcr.repoName ?? appName;
+      if (appEcr.create !== false) {
+        const repo = yield* AWS.ECR.Repository(infra.id(`${appName}-ecr`), {
+          repositoryName: repoName,
+          imageTagMutability: appEcr.imageTagMutability,
+          scanOnPush: appEcr.scanOnPush ?? true,
+          lifecyclePolicyText: appEcr.lifecyclePolicy ?? DEFAULT_ECR_LIFECYCLE_POLICY,
+          tags: appTags,
+        });
+        ecrOutput = {
+          repositoryUrl: repo.repositoryUri,
+          repositoryArn: repo.repositoryArn,
+          repositoryName: repo.repositoryName,
+        };
       }
 
-      if (oidcProviderArn && github.repoOwner && github.repoName) {
-        const branchSubjects = (github.allowedBranches ?? []).map(
-          (b) => `repo:${github.repoOwner}/${github.repoName}:ref:refs/heads/${b}`,
-        );
-        const tagSubjects = github.allowTags
-          ? [`repo:${github.repoOwner}/${github.repoName}:ref:refs/tags/*`]
-          : [];
-        const workflowSubjects = (github.allowedWorkflows ?? []).map(
-          (w) => `repo:${github.repoOwner}/${github.repoName}:workflow:${w}`,
-        );
-        const allSubjects = [...branchSubjects, ...tagSubjects, ...workflowSubjects];
-        if (allSubjects.length === 0) {
-          allSubjects.push(`repo:${github.repoOwner}/${github.repoName}:*`);
+      const github = appEcr.github;
+      if (github?.enable) {
+        let oidcProviderArn: Input<string> | null = github.oidcProviderArn ?? null;
+        if (!oidcProviderArn && github.createOidcProvider) {
+          const oidc = yield* AWS.IAM.OpenIDConnectProvider(infra.id(`${appName}-oidc`), {
+            url: "https://token.actions.githubusercontent.com",
+            clientIDList: ["sts.amazonaws.com"],
+          });
+          oidcProviderArn = oidc.openIDConnectProviderArn;
         }
 
-        const ghaRoleName = github.roleName ?? `${appName}-gha-ecr-push`;
-        const ecrRepoArn = `arn:aws:ecr:${awsRegion ?? "us-east-1"}:${accountId}:repository/${appEcr.repoName ?? appName}`;
+        if (oidcProviderArn && github.repoOwner && github.repoName) {
+          const repoRef = `repo:${github.repoOwner}/${github.repoName}`;
+          const allSubjects = [
+            ...(github.allowedBranches ?? []).map((branch) => `${repoRef}:ref:refs/heads/${branch}`),
+            ...(github.allowTags ? [`${repoRef}:ref:refs/tags/*`] : []),
+            ...(github.allowedWorkflows ?? []).map((workflow) => `${repoRef}:workflow:${workflow}`),
+          ];
+          if (allSubjects.length === 0) allSubjects.push(`${repoRef}:*`);
 
-        const ssmPrefix = appSsm?.pathPrefix ?? `/${appName}`;
+          const ghaRoleName = github.roleName ?? `${appName}-gha-ecr-push`;
+          const ecrRepoArn = `arn:aws:ecr:${ctx.region}:${ctx.accountId}:repository/${repoName}`;
+          const ssmPrefix = appSsm?.pathPrefix ?? `/${appName}`;
 
-        await IamRole(infra.id(`${appName}-gha-role`), {
-          roleName: ghaRoleName,
-          assumeRolePolicy: {
-            Version: "2012-10-17",
-            Statement: [
-              {
-                Sid: "GitHubActionsFederatedOIDC",
-                Effect: "Allow",
-                Principal: { Federated: oidcProviderArn },
-                Action: "sts:AssumeRoleWithWebIdentity",
-                Condition: {
-                  StringLike: {
-                    "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
-                    "token.actions.githubusercontent.com:sub": allSubjects,
+          yield* AWS.IAM.Role(infra.id(`${appName}-gha-role`), {
+            roleName: ghaRoleName,
+            assumeRolePolicyDocument: {
+              Version: "2012-10-17",
+              Statement: [
+                {
+                  Sid: "GitHubActionsFederatedOIDC",
+                  Effect: "Allow",
+                  Principal: { Federated: oidcProviderArn },
+                  Action: ["sts:AssumeRoleWithWebIdentity"],
+                  Condition: {
+                    StringLike: {
+                      "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+                      "token.actions.githubusercontent.com:sub": allSubjects,
+                    },
                   },
                 },
-              },
-              {
-                Sid: "AllowRoot",
-                Effect: "Allow",
-                Principal: { AWS: `arn:aws:iam::${accountId}:root` },
-                Action: "sts:AssumeRole",
-              },
-            ],
-          },
-          description: `GitHub Actions role for ${appName} ECR push`,
-          tags: mergeTags(defaults.tags, appConfig.tags),
-          policies: [
-            {
-              policyName: `${ghaRoleName}-ecr`,
-              policyDocument: {
+                {
+                  Sid: "AllowRoot",
+                  Effect: "Allow",
+                  Principal: { AWS: `arn:aws:iam::${ctx.accountId}:root` },
+                  Action: ["sts:AssumeRole"],
+                },
+              ],
+            },
+            description: `GitHub Actions role for ${appName} ECR push`,
+            tags: appTags,
+            inlinePolicies: {
+              [`${ghaRoleName}-ecr`]: {
                 Version: "2012-10-17",
                 Statement: [
-                  {
-                    Sid: "ECRAuth",
-                    Effect: "Allow",
-                    Action: ["ecr:GetAuthorizationToken"],
-                    Resource: "*",
-                  },
+                  { Sid: "ECRAuth", Effect: "Allow", Action: ["ecr:GetAuthorizationToken"], Resource: "*" },
                   {
                     Sid: "ECRPushPull",
                     Effect: "Allow",
@@ -730,322 +531,281 @@ for (const [appName, appConfig] of Object.entries(inputs.apps ?? {})) {
                       "ssm:DeleteParameter",
                       "ssm:DescribeParameters",
                     ],
-                    Resource: [
-                      `arn:aws:ssm:${awsRegion ?? "*"}:${accountId}:parameter${ssmPrefix}/*`,
-                    ],
+                    Resource: [`arn:aws:ssm:${ctx.region}:${ctx.accountId}:parameter${ssmPrefix}/*`],
                   },
                   {
                     Sid: "SSMSendCommand",
                     Effect: "Allow",
-                    Action: [
-                      "ssm:SendCommand",
-                      "ssm:ListCommandInvocations",
-                      "ssm:GetCommandInvocation",
-                    ],
+                    Action: ["ssm:SendCommand", "ssm:ListCommandInvocations", "ssm:GetCommandInvocation"],
                     Resource: [
-                      `arn:aws:ssm:*:*:document/AWS-RunShellScript`,
-                      `arn:aws:ec2:*:${accountId}:instance/*`,
+                      "arn:aws:ssm:*:*:document/AWS-RunShellScript",
+                      `arn:aws:ec2:*:${ctx.accountId}:instance/*`,
                     ],
                   },
                   {
                     Sid: "ECRCreateRepo",
                     Effect: "Allow",
-                    Action: [
-                      "ecr:CreateRepository",
-                      "ecr:DescribeRepositories",
-                    ],
+                    Action: ["ecr:CreateRepository", "ecr:DescribeRepositories"],
                     Resource: "*",
                   },
                 ],
               },
             },
-          ],
+          });
+
+          ecrOutput = { ...(ecrOutput ?? {}), ghaRoleName };
+        }
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // EC2 instances
+    // -------------------------------------------------------------------------
+    const instanceList =
+      (appConfig.instances ?? []).length > 0
+        ? (appConfig.instances ?? [])
+        : Array.from({ length: appConfig.instanceCount ?? 1 }, () => ({}) as InstanceOverride);
+
+    const machines: Record<string, Record<string, unknown>> = {};
+    const instances = yield* Effect.forEach(instanceList, (instance, index) =>
+      Effect.gen(function* () {
+        const instanceName = instance.name ?? `${appName}-${index + 1}`;
+        const osType = instance.osType ?? appConfig.osType ?? defaults.osType ?? "ubuntu";
+        const nixosConfig = { ...defaults.nixos, ...appConfig.nixos, ...instance.nixos };
+        const ami = yield* resolveAmi(instance.ami ?? appConfig.ami ?? defaults.ami, osType, nixosConfig);
+        const subnetId = instance.subnetId ?? subnetIds[index % subnetIds.length]!;
+        const userData =
+          instance.userData ??
+          appConfig.userData ??
+          defaults.userData ??
+          (osType === "nixos" ? buildNixosUserData(nixosConfig) : null);
+        const instanceType = instance.instanceType ?? appConfig.instanceType ?? defaults.instanceType ?? "t3.micro";
+
+        const instanceTags = mergeTags(defaults.tags, appConfig.tags, instance.tags, {
+          Name: instanceName,
+          Service: appName,
+          OSType: osType,
+        });
+        if (osType === "nixos" && nixosConfig.hostConfig) {
+          instanceTags.NixOSHostConfig = nixosConfig.hostConfig;
+        }
+        if (osType === "nixos" && nixosConfig.flakeUrl) {
+          instanceTags.NixOSFlakeURL = nixosConfig.flakeUrl;
+        }
+
+        const resource = yield* Ec2Instance(infra.id(instanceName), {
+          name: instanceName,
+          ami,
+          instanceType,
+          subnetId,
+          securityGroupIds: (instance.securityGroupIds?.length
+            ? instance.securityGroupIds
+            : securityGroupRef
+              ? [securityGroupRef.groupId]
+              : securityGroupIds),
+          keyName: instance.keyName ?? appConfig.keyName ?? keyName,
+          iamInstanceProfile: instance.iamInstanceProfile ?? iamInstanceProfile,
+          userData: userData ?? undefined,
+          rootVolumeSize: instance.rootVolumeSize ?? appConfig.rootVolumeSize ?? defaults.rootVolumeSize ?? undefined,
+          associatePublicIp: instance.associatePublicIp ?? appConfig.associatePublicIp ?? defaults.associatePublicIp ?? true,
+          tags: instanceTags,
         });
 
-        ecrOutputs[appName] = {
-          ...(ecrOutputs[appName] ?? {}),
-          ghaRoleName,
+        const machineMeta = mergeMachineMeta(defaults.machine, appConfig.machine, instance.machine);
+        machines[instanceName] = {
+          id: resource.instanceId,
+          name: instanceName,
+          host: [resource.publicDns, resource.publicIp, resource.privateIp],
+          ssh: {
+            user: machineMeta.ssh?.user ?? "root",
+            port: machineMeta.ssh?.port ?? 22,
+            keyPath: machineMeta.ssh?.keyPath ?? null,
+          },
+          tags: machineMeta.tags ?? [],
+          roles: machineMeta.roles ?? [],
+          targetEnv: machineMeta.targetEnv ?? null,
+          arch: machineMeta.arch ?? null,
+          provider: "aws-ec2",
+          publicIp: resource.publicIp,
+          privateIp: resource.privateIp,
+          labels: instanceTags,
+          metadata: { subnetId, instanceType },
         };
-      }
-    }
-  }
-
-  // ---------------------------------------------------------------------------
-  // EC2 instances
-  // ---------------------------------------------------------------------------
-  const instanceList =
-    (appConfig.instances ?? []).length > 0
-      ? appConfig.instances ?? []
-      : Array.from({ length: appConfig.instanceCount ?? 1 }, () => ({} as InstanceOverride));
-
-  const appInstanceIds: string[] = [];
-
-  let index = 0;
-  for (const instance of instanceList) {
-    const instanceName = instance.name ?? `${appName}-${index + 1}`;
-    const osType = instance.osType ?? appConfig.osType ?? defaults.osType ?? "ubuntu";
-    const nixosConfig = { ...defaults.nixos, ...appConfig.nixos, ...instance.nixos };
-
-    const ami = await resolveAmi(
-      instance.ami ?? appConfig.ami ?? defaults.ami,
-      osType,
-      nixosConfig,
+        return { name: instanceName, resource };
+      }),
     );
 
-    const subnetId = instance.subnetId ?? subnetIds[index % subnetIds.length];
-    const securityGroups = pickList(instance.securityGroupIds, securityGroupIds);
+    // -------------------------------------------------------------------------
+    // ALB + target group + listeners + host rules
+    // -------------------------------------------------------------------------
+    let albOutput: Record<string, unknown> | undefined;
+    if (appAlb?.enable && instances.length > 0) {
+      const tgPort = appAlb.targetGroup?.port ?? 80;
+      const tgHealthCheck = appAlb.targetGroup?.healthCheck ?? {};
 
-    const userData =
-      instance.userData ??
-      appConfig.userData ??
-      defaults.userData ??
-      (osType === "nixos" ? buildNixosUserData(nixosConfig) : null);
-    const associatePublicIp =
-      instance.associatePublicIp ??
-      appConfig.associatePublicIp ??
-      defaults.associatePublicIp ??
-      true;
-
-    const instanceTags = mergeTags(defaults.tags, appConfig.tags, instance.tags, {
-      Name: instanceName,
-      Service: appName,
-      OSType: osType,
-    });
-    if (osType === "nixos" && nixosConfig.hostConfig) {
-      instanceTags.NixOSHostConfig = nixosConfig.hostConfig;
-    }
-    if (osType === "nixos" && nixosConfig.flakeUrl) {
-      instanceTags.NixOSFlakeURL = nixosConfig.flakeUrl;
-    }
-
-    const resource = await Ec2Instance(infra.id(instanceName), {
-      name: instanceName,
-      ami,
-      instanceType:
-        instance.instanceType ?? appConfig.instanceType ?? defaults.instanceType ?? "t3.micro",
-      subnetId,
-      securityGroupIds: securityGroups,
-      keyName: instance.keyName ?? appConfig.keyName ?? keyName ?? undefined,
-      iamInstanceProfile: instance.iamInstanceProfile ?? iamInstanceProfile ?? undefined,
-      userData: userData ?? undefined,
-      rootVolumeSize:
-        instance.rootVolumeSize ??
-        appConfig.rootVolumeSize ??
-        defaults.rootVolumeSize ??
-        undefined,
-      associatePublicIp,
-      tags: instanceTags,
-    });
-
-    appInstanceIds.push(resource.instanceId);
-    instanceIds[instanceName] = resource.instanceId;
-    if (resource.publicIp) publicIps[instanceName] = resource.publicIp;
-    if (resource.privateIp) privateIps[instanceName] = resource.privateIp;
-    if (resource.publicDns) publicDns[instanceName] = resource.publicDns;
-
-    const machineMeta = mergeMachineMeta(defaults.machine, appConfig.machine, instance.machine);
-    const host = resource.publicDns ?? resource.publicIp ?? resource.privateIp ?? null;
-
-    machines[instanceName] = {
-      id: resource.instanceId,
-      name: instanceName,
-      host,
-      ssh: {
-        user: machineMeta.ssh?.user ?? "root",
-        port: machineMeta.ssh?.port ?? 22,
-        keyPath: machineMeta.ssh?.keyPath ?? null,
-      },
-      tags: machineMeta.tags ?? [],
-      roles: machineMeta.roles ?? [],
-      targetEnv: machineMeta.targetEnv ?? null,
-      arch: machineMeta.arch ?? null,
-      provider: "aws-ec2",
-      publicIp: resource.PublicIp ?? null,
-      privateIp: resource.PrivateIp ?? null,
-      labels: instanceTags,
-      metadata: {
-        subnetId,
-        instanceType:
-          instance.instanceType ?? appConfig.instanceType ?? defaults.instanceType ?? "t3.micro",
-      },
-    };
-
-    index += 1;
-  }
-
-  // ---------------------------------------------------------------------------
-  // ALB + target group + listeners + host rules
-  // ---------------------------------------------------------------------------
-  if (appAlb?.enable && appInstanceIds.length > 0) {
-    const tgPort = appAlb.targetGroup?.port ?? 80;
-    const tgProtocol = appAlb.targetGroup?.protocol ?? "HTTP";
-    const tgHealthCheck = appAlb.targetGroup?.healthCheck ?? {};
-
-    const tgName = sanitizeAwsName(`${appName}-tg`);
-    const tg = await AWS.ElasticLoadBalancingV2.TargetGroup(infra.id(`${appName}-tg`), {
-      Name: tgName,
-      Port: tgPort,
-      Protocol: tgProtocol,
-      VpcId: vpcId,
-      HealthCheckEnabled: tgHealthCheck.enabled ?? true,
-      HealthCheckProtocol: tgHealthCheck.protocol ?? "HTTP",
-      HealthCheckPort: tgHealthCheck.port ?? undefined,
-      HealthCheckPath: tgHealthCheck.path ?? "/",
-      HealthCheckIntervalSeconds: tgHealthCheck.interval ?? 30,
-      HealthCheckTimeoutSeconds: tgHealthCheck.timeout ?? 10,
-      HealthyThresholdCount: tgHealthCheck.healthyThreshold ?? 2,
-      UnhealthyThresholdCount: tgHealthCheck.unhealthyThreshold ?? 3,
-      Matcher: tgHealthCheck.matcher ? { HttpCode: tgHealthCheck.matcher } : undefined,
-      Targets: buildAlbTargets(appInstanceIds, tgPort),
-      Tags: toAwsTags(mergeTags(defaults.tags, appConfig.tags)),
-      adopt: true,
-    });
-
-    let httpListenerArn: string | undefined;
-    let httpsListenerArn: string | undefined;
-
-    if (appAlb.create !== false) {
-      // Create ALB + ALB SG
-      const albSgName = appAlb.name
-        ? `${appAlb.name}-alb-sg`
-        : `${appName}-alb-sg`;
-      const albIngressRules: RuleConfig[] = [
-        {
-          fromPort: 80,
-          toPort: 80,
-          protocol: "tcp",
-          cidrBlocks: ["0.0.0.0/0"],
-          ipv6CidrBlocks: ["::/0"],
-          description: "HTTP",
-        },
-        {
-          fromPort: 443,
-          toPort: 443,
-          protocol: "tcp",
-          cidrBlocks: ["0.0.0.0/0"],
-          ipv6CidrBlocks: ["::/0"],
-          description: "HTTPS",
-        },
-      ];
-      const albEgressRules: RuleConfig[] = [
-        {
-          fromPort: 0,
-          toPort: 0,
-          protocol: "-1",
-          cidrBlocks: ["0.0.0.0/0"],
-          ipv6CidrBlocks: ["::/0"],
-        },
-      ];
-      const albSg = await SecurityGroup(infra.id(`${appName}-alb-sg`), {
-        name: albSgName,
-        description: `ALB security group for ${appName}`,
+      const tg = yield* AWS.ELBv2.TargetGroup(infra.id(`${appName}-tg`), {
+        name: sanitizeAwsName(`${appName}-tg`),
+        port: tgPort,
+        protocol: appAlb.targetGroup?.protocol ?? "HTTP",
         vpcId,
-        ingress: albIngressRules,
-        egress: albEgressRules,
-        tags: mergeTags(defaults.tags, appConfig.tags, { Name: albSgName }),
+        targetType: "instance",
+        healthCheckEnabled: tgHealthCheck.enabled ?? true,
+        healthCheckProtocol: tgHealthCheck.protocol ?? "HTTP",
+        healthCheckPort: tgHealthCheck.port ?? undefined,
+        healthCheckPath: tgHealthCheck.path ?? "/",
+        healthCheckInterval: `${tgHealthCheck.interval ?? 30} seconds`,
+        healthCheckTimeout: `${tgHealthCheck.timeout ?? 10} seconds`,
+        healthyThresholdCount: tgHealthCheck.healthyThreshold ?? 2,
+        unhealthyThresholdCount: tgHealthCheck.unhealthyThreshold ?? 3,
+        matcher: tgHealthCheck.matcher ? { HttpCode: tgHealthCheck.matcher } : undefined,
+        tags: appTags,
       });
 
-      const albName = sanitizeAwsName(appAlb.name ?? `${appName}-alb`);
-      const alb = await AWS.ElasticLoadBalancingV2.LoadBalancer(infra.id(`${appName}-alb`), {
-        Name: albName,
-        Subnets: pickList(appAlb.subnetIds, subnetIds),
-        SecurityGroups: pickList(appAlb.securityGroupIds, [albSg.groupId]),
-        Scheme: appAlb.scheme ?? "internet-facing",
-        IpAddressType: appAlb.ipAddressType ?? "ipv4",
-        Type: "application",
-        Tags: toAwsTags(mergeTags(defaults.tags, appConfig.tags)),
-        adopt: true,
-      });
+      yield* Effect.forEach(
+        instances,
+        ({ name, resource }) =>
+          AWS.ELBv2.TargetGroupAttachment(infra.id(`${appName}-tg-${name}`), {
+            targetGroupArn: tg.targetGroupArn,
+            targetId: resource.instanceId,
+            port: tgPort,
+          }),
+        { discard: true },
+      );
 
-      if (appAlb.http !== false) {
-        const httpListener = await AWS.ElasticLoadBalancingV2.Listener(
-          infra.id(`${appName}-http`),
-          {
-            LoadBalancerArn: alb.LoadBalancerArn,
-            Port: 80,
-            Protocol: "HTTP",
-            DefaultActions: [{ Type: "forward", TargetGroupArn: tg.TargetGroupArn }],
-            adopt: true,
-          },
-        );
-        httpListenerArn = httpListener.ListenerArn;
+      const forward = [{ type: "forward" as const, targetGroups: [{ targetGroupArn: tg.targetGroupArn }] }];
+      let httpListenerArn: Input<ListenerArn> | null = null;
+      let httpsListenerArn: Input<ListenerArn> | null = null;
+
+      if (appAlb.create !== false) {
+        const albSgName = appAlb.name ? `${appAlb.name}-alb-sg` : `${appName}-alb-sg`;
+        const albSg = yield* AWS.EC2.SecurityGroup(infra.id(`${appName}-alb-sg`), {
+          groupName: albSgName,
+          description: `ALB security group for ${appName}`,
+          vpcId: vpcId as AWS.EC2.VpcId,
+          ingress: toSecurityGroupRules([
+            { fromPort: 80, toPort: 80, cidrBlocks: ["0.0.0.0/0"], ipv6CidrBlocks: ["::/0"], description: "HTTP" },
+            { fromPort: 443, toPort: 443, cidrBlocks: ["0.0.0.0/0"], ipv6CidrBlocks: ["::/0"], description: "HTTPS" },
+          ]),
+          egress: toSecurityGroupRules(ALL_TRAFFIC),
+          tags: mergeTags(appTags, { Name: albSgName }),
+        });
+
+        const alb = yield* AWS.ELBv2.LoadBalancer(infra.id(`${appName}-alb`), {
+          name: sanitizeAwsName(appAlb.name ?? `${appName}-alb`),
+          subnets: pickList(appAlb.subnetIds, subnetIds) as AWS.EC2.SubnetId[],
+          securityGroups: appAlb.securityGroupIds?.length
+            ? (appAlb.securityGroupIds as AWS.EC2.SecurityGroupId[])
+            : [albSg.groupId],
+          scheme: appAlb.scheme ?? "internet-facing",
+          ipAddressType: appAlb.ipAddressType ?? "ipv4",
+          type: "application",
+          tags: appTags,
+        });
+
+        if (appAlb.http !== false) {
+          const httpListener = yield* AWS.ELBv2.Listener(infra.id(`${appName}-http`), {
+            loadBalancerArn: alb.loadBalancerArn,
+            port: 80,
+            protocol: "HTTP",
+            defaultActions: forward,
+          });
+          httpListenerArn = httpListener.listenerArn;
+        }
+
+        if (appAlb.https && appAlb.certificateArn) {
+          const httpsListener = yield* AWS.ELBv2.Listener(infra.id(`${appName}-https`), {
+            loadBalancerArn: alb.loadBalancerArn,
+            port: 443,
+            protocol: "HTTPS",
+            sslPolicy: appAlb.sslPolicy ?? "ELBSecurityPolicy-TLS13-1-2-2021-06",
+            certificateArn: appAlb.certificateArn,
+            defaultActions: forward,
+          });
+          httpsListenerArn = httpsListener.listenerArn;
+        }
+
+        albOutput = {
+          albArn: alb.loadBalancerArn,
+          albDnsName: alb.dnsName,
+          albZoneId: alb.canonicalHostedZoneId,
+          targetGroupArn: tg.targetGroupArn,
+          httpListenerArn,
+          httpsListenerArn,
+        };
+      } else {
+        // Use existing shared listeners
+        // ARNs from config are trusted as listener ARNs.
+        httpListenerArn = (appAlb.existingListenerHttpArn as ListenerArn | undefined) ?? null;
+        httpsListenerArn = (appAlb.existingListenerHttpsArn as ListenerArn | undefined) ?? null;
+        albOutput = { targetGroupArn: tg.targetGroupArn, httpListenerArn, httpsListenerArn };
       }
 
-      if (appAlb.https && appAlb.certificateArn) {
-        const httpsListener = await AWS.ElasticLoadBalancingV2.Listener(
-          infra.id(`${appName}-https`),
-          {
-            LoadBalancerArn: alb.LoadBalancerArn,
-            Port: 443,
-            Protocol: "HTTPS",
-            SslPolicy: appAlb.sslPolicy ?? "ELBSecurityPolicy-TLS13-1-2-2021-06",
-            Certificates: [{ CertificateArn: appAlb.certificateArn }],
-            DefaultActions: [{ Type: "forward", TargetGroupArn: tg.TargetGroupArn }],
-            adopt: true,
-          },
-        );
-        httpsListenerArn = httpsListener.ListenerArn;
-      }
-
-      albOutputs[appName] = {
-        albArn: alb.LoadBalancerArn,
-        albDnsName: alb.DNSName,
-        albZoneId: alb.CanonicalHostedZoneID,
-        targetGroupArn: tg.TargetGroupArn,
-        httpListenerArn: httpListenerArn ?? null,
-        httpsListenerArn: httpsListenerArn ?? null,
-      };
-    } else {
-      // Use existing shared listeners
-      httpListenerArn = appAlb.existingListenerHttpArn ?? undefined;
-      httpsListenerArn = appAlb.existingListenerHttpsArn ?? undefined;
-
-      albOutputs[appName] = {
-        targetGroupArn: tg.TargetGroupArn,
-        httpListenerArn: httpListenerArn ?? null,
-        httpsListenerArn: httpsListenerArn ?? null,
-      };
-    }
-
-    // Host-based routing rules
-    const hostnames = appAlb.hostnames ?? [];
-    if (hostnames.length > 0) {
+      const hostnames = appAlb.hostnames ?? [];
       const listenerArn = httpsListenerArn ?? httpListenerArn;
-      if (listenerArn) {
-        const priority = appAlb.hostRulePriority ?? 100;
-        await AWS.ElasticLoadBalancingV2.ListenerRule(
-          infra.id(`${appName}-host-rule`),
-          {
-            ListenerArn: listenerArn,
-            Priority: priority,
-            Conditions: [
-              {
-                Field: "host-header",
-                HostHeaderConfig: {
-                  Values: hostnames,
-                },
-              },
-            ],
-            Actions: [{ Type: "forward", TargetGroupArn: tg.TargetGroupArn }],
-            adopt: true,
-          },
-        );
+      if (hostnames.length > 0 && listenerArn) {
+        yield* AWS.ELBv2.ListenerRule(infra.id(`${appName}-host-rule`), {
+          listenerArn,
+          priority: appAlb.hostRulePriority ?? 100,
+          conditions: [{ hostHeader: { values: hostnames } }],
+          actions: forward,
+        });
       }
     }
+
+    return {
+      instances,
+      machines,
+      albOutput,
+      ecrOutput,
+      ssmOutput,
+    };
+  });
+
+// =============================================================================
+// Module
+// =============================================================================
+
+export default Effect.gen(function* () {
+  const inputs = yield* infra.inputs<AwsEc2AppInputs>();
+  const { accountId, region } = yield* environment;
+  const network = yield* defaultNetwork;
+  const ctx: AppContext = { accountId, region, defaultNetwork: network, defaults: inputs.defaults ?? {} };
+
+  const instanceIds: Record<string, unknown> = {};
+  const publicIps: Record<string, unknown> = {};
+  const privateIps: Record<string, unknown> = {};
+  const publicDns: Record<string, unknown> = {};
+  const machines: Record<string, Record<string, unknown>> = {};
+  const albOutputs: Record<string, unknown> = {};
+  const ecrOutputs: Record<string, unknown> = {};
+  const ssmOutputs: Record<string, unknown> = {};
+
+  for (const [appName, appConfig] of Object.entries(inputs.apps ?? {})) {
+    const app = yield* provisionApp(appName, appConfig, ctx);
+    for (const { name, resource } of app.instances) {
+      instanceIds[name] = resource.instanceId;
+      publicIps[name] = resource.publicIp;
+      privateIps[name] = resource.privateIp;
+      publicDns[name] = resource.publicDns;
+    }
+    Object.assign(machines, app.machines);
+    if (app.albOutput) albOutputs[appName] = app.albOutput;
+    if (app.ecrOutput) ecrOutputs[appName] = app.ecrOutput;
+    if (app.ssmOutput) ssmOutputs[appName] = app.ssmOutput;
   }
-}
 
-// =============================================================================
-// Export
-// =============================================================================
+  // Instances without a public address are left out, as before.
+  const present = (values: Record<string, string | null>) =>
+    Object.fromEntries(Object.entries(values).filter(([, value]) => Boolean(value)));
 
-export default {
-  instanceIds: JSON.stringify(instanceIds),
-  publicIps: JSON.stringify(publicIps),
-  privateIps: JSON.stringify(privateIps),
-  publicDns: JSON.stringify(publicDns),
-  machines: JSON.stringify(machines),
-  albOutputs: JSON.stringify(albOutputs),
-  ecrOutputs: JSON.stringify(ecrOutputs),
-  ssmOutputs: JSON.stringify(ssmOutputs),
-};
+  return {
+    instanceIds: Infra.json(instanceIds),
+    publicIps: Infra.json(publicIps, present),
+    privateIps: Infra.json(privateIps, present),
+    publicDns: Infra.json(publicDns, present),
+    machines: Infra.machinesJson(machines),
+    albOutputs: Infra.json(albOutputs),
+    ecrOutputs: Infra.json(ecrOutputs),
+    ssmOutputs: Infra.json(ssmOutputs),
+  };
+});

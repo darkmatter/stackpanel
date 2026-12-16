@@ -166,12 +166,13 @@ in
           pathPrefix = cfg.ssm.path-prefix;
         };
       };
-      dependencies = {
-        "alchemy" = config.stackpanel.deployment.alchemy.version;
-      }
-      // lib.optionalAttrs config.stackpanel.deployment.alchemy.enable {
-        ${config.stackpanel.deployment.alchemy.package.name} = "workspace:*";
-      };
+      dependencies =
+        let
+          versions = import ../../versions.nix;
+        in
+        {
+          "@alchemy.run/docker" = versions.alchemy;
+        };
       outputs = {
         redisUrl = {
           description = "Redis connection URL (endpoint)";

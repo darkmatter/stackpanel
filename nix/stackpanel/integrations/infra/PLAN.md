@@ -1,5 +1,10 @@
 # Stack Infrastructure Module System — Implementation Plan
 
+> **Historical.** This plan was written for Alchemy v1 (`await alchemy(...)`,
+> `alchemy/aws`). The package now targets Alchemy v2: modules default-export an
+> Effect and the generated `alchemy.run.ts` is an `Alchemy.Stack`. See
+> `templates/README.md` and the generated package README for the current shape.
+
 ## Overview
 
 Build a generic infrastructure module system for stack that replaces SST. The system provides:

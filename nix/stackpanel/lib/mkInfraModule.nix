@@ -33,8 +33,9 @@
 #       buckets = cfg.buckets;
 #     };
 #
+#     # Only packages beyond the base Alchemy set; explicit versions.
 #     dependencies = {
-#       "@aws-sdk/client-s3" = "catalog:";
+#       "@alchemy.run/neon" = "2.0.0-beta.88";
 #     };
 #
 #     outputs = {
@@ -49,8 +50,8 @@
 #   };
 #
 #   # Conditional dependencies
-#   dependencies = cfg: lib.optionalAttrs (cfg.source == "aws-ec2") {
-#     "@aws-sdk/client-ec2" = "catalog:";
+#   dependencies = cfg: lib.optionalAttrs (cfg.provider == "docker") {
+#     "@alchemy.run/docker" = "2.0.0-beta.88";
 #   };
 #
 # ==============================================================================

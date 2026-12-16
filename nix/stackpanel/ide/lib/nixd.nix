@@ -53,13 +53,18 @@ in
     rec {
       inherit isStackpanelRepo hasValidLocalRoot;
 
+      # Prefer `git+file://` when the workspace is a Git checkout so Nix only
+      # hashes tracked files instead of copying untracked trees (node_modules,
+      # .stack/, build caches) into /nix/store on every nixd startup.
+      projectFlakeExpr = "(let p = toString ./.; in builtins.getFlake (if builtins.pathExists (./. + \"/.git\") then \"git+file://\" + p else p))";
+
       # Expression to get stackpanel options from the flake
       # Use the project's resolved options, not its input flake's options:
       # only the former include the consumer's installed modules.
-      flakeOptionsExpr = "(builtins.getFlake (toString ./.)).stackpanelOptions";
+      flakeOptionsExpr = "${projectFlakeExpr}.stackpanelOptions";
       moduleAuthorOptionsExpr =
         if devenv == null then
-          "(builtins.getFlake (toString ./.)).stackpanelModuleAuthorOptions"
+          "${projectFlakeExpr}.stackpanelModuleAuthorOptions"
         else
           "(import ${devenv.sdk}/nix/stackpanel/lib/sdk.nix { lib = import ${devenv.nixpkgs}/lib; }).moduleAuthorOptions";
 
@@ -80,7 +85,7 @@ in
         if devenvCli then
           null # The launcher's default worker holds the project tree.
         else if devenv != null then
-          "(builtins.getFlake (toString ./.)).devShells.${pkgs.stdenv.hostPlatform.system}.${lib.strings.escapeNixString devenv.shellName}.stackpanelOptions"
+          "${projectFlakeExpr}.devShells.${pkgs.stdenv.hostPlatform.system}.${lib.strings.escapeNixString devenv.shellName}.stackpanelOptions"
         else if isStackpanelRepo && hasValidLocalRoot then
           localStackpanelOptionsExpr
         else

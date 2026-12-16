@@ -13,14 +13,33 @@
   ...
 }@args:
 {
-  deployment.alchemy = {
-    deploy = {
-      enable = false;
-      auto-provision-state-store = true;
+  modules.alchemy.enable = true;
+
+  alchemy = {
+    entrypoint = "alchemy.run.ts";
+    stateBackend = "cloudflare";
+    codegenMode = "explicit";
+    devEnable = true;
+    devAutoStart = false;
+    devStage = "dev";
+    stages = {
+      dev = {
+        name = "dev";
+        sopsEnv = "dev";
+        protectDestroy = false;
+      };
+      staging = {
+        name = "staging";
+        sopsEnv = "staging";
+        protectDestroy = false;
+      };
+      prod = {
+        name = "production";
+        sopsEnv = "prod";
+        protectDestroy = true;
+        adopt = true;
+      };
     };
-    secrets.cloudflare-token-sops-path = "ref+sops://.stack/secrets/vars/common.sops.yaml#/cloudflare-api-token";
-    secrets.state-token-sops-path = "ref+sops://.stack/secrets/vars/common.sops.yaml#/alchemy-state-token";
-    secrets.sops-group = "common";
   };
 
   portless = {
@@ -327,6 +346,10 @@
       POSTGRES_URL = {
         secret = true;
         sops = "/dev/postgres-url";
+      };
+      NEON_API_KEY = {
+        secret = true;
+        sops = "/shared/neon-api-key";
       };
 
       # Studio Worker runtime secrets — routed through the CI-accessible

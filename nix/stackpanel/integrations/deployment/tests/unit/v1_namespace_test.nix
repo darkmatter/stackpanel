@@ -5,12 +5,12 @@
 }:
 [
   {
-    name = "deployment option namespace exposes alchemy";
+    name = "core deployment namespace no longer bundles legacy alchemy";
     actual = builtins.elem "alchemy" deploymentOptionNames;
-    expected = true;
+    expected = false;
   }
   {
-    name = "top-level option namespace removes alchemy";
+    name = "top-level option namespace leaves alchemy to the standalone registry module";
     actual = builtins.elem "alchemy" topLevelOptionNames;
     expected = false;
   }

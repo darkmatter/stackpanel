@@ -227,9 +227,8 @@ in
         inherit (cfg) defaults;
         inherit (cfg) instances;
       };
-      dependencies = {
-        "@aws-sdk/client-ec2" = "^3.953.0";
-      };
+      # @alchemy.run/aws and @distilled.cloud/aws are infra package defaults.
+      dependencies = { };
       outputs =
         let
           mkOutput = key: desc: {

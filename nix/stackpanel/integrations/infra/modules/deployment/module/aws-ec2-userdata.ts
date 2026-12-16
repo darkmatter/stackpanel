@@ -17,7 +17,30 @@
 // These are pure string-returning functions with no AWS SDK calls.
 // =============================================================================
 
-import type { RuntimeLayout } from "./aws-ec2-deploy";
+export interface RuntimeLayout {
+  slug: string;
+  serviceName: string;
+  appRoot: string;
+  releaseRoot: string;
+  envFile: string;
+  archivePath: string;
+}
+
+/** Standard filesystem layout for a deployed app on an EC2 instance. */
+export function deriveRuntimeLayout(appName: string): RuntimeLayout {
+  const slug =
+    appName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "app";
+  const baseName = `stackpanel-${slug}`;
+
+  return {
+    slug,
+    serviceName: `${baseName}.service`,
+    appRoot: `/opt/${baseName}`,
+    releaseRoot: `/opt/${baseName}/release`,
+    envFile: `/etc/${baseName}.env`,
+    archivePath: `/tmp/${baseName}-release.tar.gz`,
+  };
+}
 
 // ---- Amazon Linux 2023 user-data --------------------------------------------
 

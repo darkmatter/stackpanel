@@ -15,7 +15,7 @@ KEY="$(artifact_key "$STAGE" "$VERSION")"
 DEFAULT_SECRETS_FILE="${ROOTDIR}/.stack/secrets/vars/dev.sops.yaml"
 STAGE_SECRETS_FILE="${ROOTDIR}/.stack/secrets/vars/${STAGE}.sops.yaml"
 SECRETS_FILE="${STACKPANEL_DEPLOY_SECRETS_FILE:-}"
-ALCHEMY_ENTRY="${ROOTDIR}/packages/infra/alchemy.run.ts"
+INFRA_DIR="${ROOTDIR}/packages/gen/infra"
 LOCAL_AGE_KEY_FILE="${ROOTDIR}/.stack/keys/local.txt"
 
 if [ -z "$SECRETS_FILE" ]; then
@@ -65,4 +65,4 @@ fi
     EC2_ARTIFACT_BUCKET=$(printf '%q' "$BUCKET") \
     EC2_ARTIFACT_KEY=$(printf '%q' "$KEY") \
     EC2_ARTIFACT_VERSION=$(printf '%q' "$VERSION") \
-    bun $(printf '%q' "$ALCHEMY_ENTRY")"
+    bun run --cwd $(printf '%q' "$INFRA_DIR") alchemy:deploy --stage $(printf '%q' "$STAGE")"

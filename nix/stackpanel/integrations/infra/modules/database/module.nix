@@ -212,12 +212,14 @@ in
           pathPrefix = cfg.ssm.path-prefix;
         };
       };
-      dependencies = {
-        "alchemy" = config.stackpanel.deployment.alchemy.version;
-      }
-      // lib.optionalAttrs config.stackpanel.deployment.alchemy.enable {
-        ${config.stackpanel.deployment.alchemy.package.name} = "workspace:*";
-      };
+      dependencies =
+        let
+          versions = import ../../versions.nix;
+        in
+        {
+          "@alchemy.run/neon" = versions.alchemy;
+          "@alchemy.run/docker" = versions.alchemy;
+        };
       outputs = {
         databaseUrl = {
           description = "PostgreSQL connection URL";

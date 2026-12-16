@@ -77,7 +77,6 @@ let
   hosts = lib.unique (lib.mapAttrsToList (_: getHost) deployableApps);
 
   hasCloudflare = lib.elem "cloudflare" hosts;
-  hasAws = lib.elem "aws" hosts;
   # ---------------------------------------------------------------------------
   # Build pure-data inputs for the TS module
   # ---------------------------------------------------------------------------
@@ -127,20 +126,17 @@ let
   # ---------------------------------------------------------------------------
   # Aggregate npm dependencies based on hosts in use
   # ---------------------------------------------------------------------------
-  baseDeps = {
-    # alchemy is always needed
-  };
+  # @alchemy.run/aws and @alchemy.run/cloudflare are infra package defaults.
+  baseDeps = { };
+  versions = import ../../versions.nix;
 
+  # Cloudflare.Website.Nextjs loads OpenNext from this package.
   cloudflareDeps = lib.optionalAttrs hasCloudflare {
-    # alchemy/cloudflare is part of the alchemy package
-  };
-
-  awsDeps = lib.optionalAttrs hasAws {
-    "@aws-sdk/client-ssm" = "^3.953.0";
+    "@alchemy.run/frontend-frameworks" = versions.alchemy;
   };
 
   # Future: flyDeps, vercelDeps
-  allDeps = baseDeps // cloudflareDeps // awsDeps;
+  allDeps = baseDeps // cloudflareDeps;
 
   # ---------------------------------------------------------------------------
   # Declare outputs (one URL per deployed app)

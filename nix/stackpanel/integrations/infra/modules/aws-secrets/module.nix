@@ -271,12 +271,8 @@ in
           groupPaths = groupSsmPaths;
         };
       };
-      dependencies = {
-        "@aws-sdk/client-sts" = "^3.953.0"; # AccountId from alchemy/aws
-        "@aws-sdk/client-iam" = "^3.953.0"; # Role, GitHubOIDCProvider
-        "@aws-sdk/client-kms" = "^3.953.0"; # KmsKey, KmsAlias
-        "@aws-sdk/client-ssm" = "^3.953.0"; # SSM for direct secret access
-      };
+      # @alchemy.run/aws and @distilled.cloud/aws are infra package defaults.
+      dependencies = { };
       outputs =
         let
           # Build output declarations — all default to sync=true if in sync-outputs list

@@ -1,55 +1,33 @@
 # Infra Templates
 
-This directory contains TypeScript templates used by `codegen.nix` to generate
-the infrastructure module library.
+TypeScript sources that `codegen.nix` copies into the generated infra package
+(`packages/gen/infra` by default). They target Alchemy v2 and Effect 4.
 
-## Template Pattern
+| Template | Generated file | Notes |
+|----------|----------------|-------|
+| `infra.tpl.ts` | `src/index.ts` | Module helpers (`make`, `inputs`, `json`). `__PROJECT_CONFIG__` is replaced with the project config JSON. |
+| `outputs.tpl.ts` | `src/outputs.ts` | Writes synced outputs to chamber, SOPS or SSM. |
+| `aws.tpl.ts` | `src/aws.ts` | AWS lookups made while planning (AMIs, default VPC, SSM). |
+| `ec2-lifecycle.tpl.ts` | `src/resources/ec2-lifecycle.ts` | Pure helpers for the EC2 instance resource. |
+| `ec2-instance.tpl.ts` | `src/resources/ec2-instance.ts` | EC2 instance resource and provider. |
+| `upstash-redis.tpl.ts` | `src/resources/upstash-redis.ts` | Upstash Redis resource and provider. |
 
-### Naming Convention
+All templates except `infra.tpl.ts` are copied verbatim. They import each
+other with relative paths and import modules as `@stackpanel/infra/*`, which the
+generated `tsconfig.json` maps to `./src`.
 
-- **`*.tmpl.ts`** — Template files with handlebars-style placeholders (`{{VAR}}`)
-- **`*.ts`** — Static files copied verbatim (no substitution)
+## Checking changes
 
-### Placeholders
+The templates only typecheck inside the generated package. After editing one,
+regenerate the package (enter the devshell) and run:
 
-Templates use double-brace syntax for substitution:
-
-```typescript
-const CONFIG = {{PROJECT_CONFIG}} as const;
+```sh
+cd packages/gen/infra && bun run typecheck
 ```
 
-Available placeholders in `infra.tmpl.ts`:
+## Adding a template
 
-| Placeholder         | Description                              |
-|---------------------|------------------------------------------|
-| `{{PROJECT_CONFIG}}`| JSON object with storageBackend, keyFormat, projectName |
-
-### How It Works
-
-In `codegen.nix`:
-
-```nix
-# Read template
-infraTemplate = builtins.readFile ./templates/infra.tmpl.ts;
-
-# Apply substitutions
-infraClassTs = builtins.replaceStrings
-  ["{{PROJECT_CONFIG}}"]
-  [builtins.toJSON inputsJson.__config__]
-  infraTemplate;
-```
-
-### Adding New Templates
-
-1. Create `foo.tmpl.ts` with `{{PLACEHOLDER}}` markers
-2. In `codegen.nix`, read the file and use `builtins.replaceStrings`
-3. Document placeholders in this README
-
-### IDE Support
-
-The `.tmpl.ts` extension is valid TypeScript, so you get:
-- Syntax highlighting
-- Type checking (placeholders will error until replaced)
-- IntelliSense for non-placeholder code
-
-To check templates locally, temporarily replace placeholders with valid values.
+1. Add `foo.tpl.ts` here.
+2. Add it to `staticTemplates` in `codegen.nix` with its generated path.
+3. If the stack needs a new provider for it, add the provider to the
+   `providers` layer in the generated `alchemy.run.ts`.

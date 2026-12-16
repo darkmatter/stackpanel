@@ -123,7 +123,7 @@ deploy-alchemy region='us-west-2':
     ROOTDIR="{{ rootdir }}"
     REGION="{{ region }}"
     STAGE="${STAGE:-staging}"
-    ALCHEMY_ENTRY="${ROOTDIR}/packages/infra/alchemy.run.ts"
+    INFRA_DIR="${ROOTDIR}/packages/gen/infra"
     LOCAL_AGE_KEY_FILE="${ROOTDIR}/.stack/keys/local.txt"
 
     SECRETS_FILE="${STACKPANEL_DEPLOY_SECRETS_FILE:-}"
@@ -159,7 +159,7 @@ deploy-alchemy region='us-west-2':
         EC2_ARTIFACT_BUCKET=$(printf '%q' "${EC2_ARTIFACT_BUCKET:-}") \
         EC2_ARTIFACT_KEY=$(printf '%q' "${EC2_ARTIFACT_KEY:-}") \
         EC2_ARTIFACT_VERSION=$(printf '%q' "${EC2_ARTIFACT_VERSION:-}") \
-        bun $(printf '%q' "$ALCHEMY_ENTRY")"
+        bun run --cwd $(printf '%q' "$INFRA_DIR") alchemy:deploy --stage $(printf '%q' "$STAGE")"
     echo "==> Deploy completed"
 # Full web deploy: build artifact → publish to S3 → Alchemy infra
 deploy region='us-west-2':

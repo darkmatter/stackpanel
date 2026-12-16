@@ -52,11 +52,6 @@ let
   # nixos-anywhere unless they actually intend to do NixOS deployments.
   hasNixosBackend = lib.any usesNixos (lib.attrValues deployApps);
 
-  # Any app whose deploy backend is Alchemy. Used to gate the deploy-time env
-  # registry below so e.g. `NEON_API_KEY` only shows up as a missing-required
-  # warning in projects that actually use Alchemy.
-  hasAlchemyBackend = lib.any (app: app.deployment.backend == "alchemy") (lib.attrValues deployApps);
-
   # Any app that targets Cloudflare (Workers / Pages / DNS) for hosting.
   # Drives the CF API token + account-id deploy-env declarations.
   hasCloudflareHost = lib.any (
@@ -434,32 +429,18 @@ in
   # configured, so projects that don't deploy via Alchemy / Cloudflare don't
   # see spurious "missing required" warnings.
   # ===========================================================================
-  config.stackpanel.envs.deploy = lib.mkMerge [
-    (lib.mkIf hasCloudflareHost {
-      CLOUDFLARE_ACCOUNT_ID = {
-        sops = "/shared/cloudflare-account-id";
-        required = true;
-        description = "Cloudflare account ID that owns the Workers/Pages/DNS resources we deploy. Find it at https://dash.cloudflare.com (right sidebar of any zone).";
-      };
-      CLOUDFLARE_API_TOKEN = {
-        sops = "/shared/cloudflare-api-token";
-        required = true;
-        description = "Cloudflare API token with Workers Scripts:Edit + Workers Routes:Edit. Create one at https://dash.cloudflare.com/profile/api-tokens.";
-      };
-    })
-    (lib.mkIf hasAlchemyBackend {
-      NEON_API_KEY = {
-        sops = "/shared/neon-api-key";
-        required = true;
-        description = "Neon API key used by alchemy to provision Postgres projects. Create one at https://console.neon.tech/app/settings/api-keys.";
-      };
-      ALCHEMY_STATE_TOKEN = {
-        sops = "/common/alchemy-state-token";
-        required = true;
-        description = "Token used by Alchemy's CloudflareStateStore to encrypt/decrypt deploy state. Generated automatically by `stack alchemy:setup`.";
-      };
-    })
-  ];
+  config.stackpanel.envs.deploy = lib.mkIf hasCloudflareHost {
+    CLOUDFLARE_ACCOUNT_ID = {
+      sops = "/shared/cloudflare-account-id";
+      required = true;
+      description = "Cloudflare account ID that owns the Workers/Pages/DNS resources we deploy. Find it at https://dash.cloudflare.com (right sidebar of any zone).";
+    };
+    CLOUDFLARE_API_TOKEN = {
+      sops = "/shared/cloudflare-api-token";
+      required = true;
+      description = "Cloudflare API token with Workers Scripts:Edit + Workers Routes:Edit. Create one at https://dash.cloudflare.com/profile/api-tokens.";
+    };
+  };
 
   # ===========================================================================
   # Compute stackpanel.nixosModules from apps with NixOS backends

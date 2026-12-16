@@ -11,24 +11,15 @@
 // Runtime secrets are stored in SSM Parameter Store. The instance's IAM
 // role grants read access to the parameter path and the S3 artifact bucket.
 // =============================================================================
-import { isSecret, type Secret } from "alchemy";
-import { GetParameterCommand, SSMClient } from "@aws-sdk/client-ssm";
-import {
-  InternetGateway,
-  InternetGatewayAttachment,
-  Route,
-  RouteTable,
-  RouteTableAssociation,
-  SecurityGroup,
-  SecurityGroupRule,
-  SSMParameter,
-  Subnet,
-  Vpc,
-} from "alchemy/aws";
+import * as AWS from "@alchemy.run/aws";
+import * as Output from "alchemy/Output";
+import * as Effect from "effect/Effect";
+import * as Redacted from "effect/Redacted";
+import { nixosImage, resolveImageId } from "@stackpanel/infra/aws";
 import { Ec2Instance } from "@stackpanel/infra/resources/ec2-instance";
-import { IamInstanceProfile } from "@stackpanel/infra/resources/iam-instance-profile";
-import { IamRole } from "@stackpanel/infra/resources/iam-role";
-import { buildUserData, buildNixosUserData } from "./aws-ec2-userdata";
+import { buildNixosUserData, buildUserData, deriveRuntimeLayout } from "./aws-ec2-userdata";
+
+export { deriveRuntimeLayout, type RuntimeLayout } from "./aws-ec2-userdata";
 
 // ---- Default AMI (Amazon Linux 2023, resolved at deploy time via SSM) -------
 const DEFAULT_IMAGE_ID =
@@ -36,7 +27,7 @@ const DEFAULT_IMAGE_ID =
 
 // ---- Types ------------------------------------------------------------------
 
-type EnvironmentValue = string | Secret<string>;
+export type EnvironmentValue = string | Redacted.Redacted<string>;
 
 export interface Ec2ServerProps {
   appName: string;
@@ -60,290 +51,208 @@ export interface Ec2ServerProps {
   osType?: "amazon-linux" | "nixos";
 }
 
-export interface Ec2Server extends Ec2ServerProps {
-  instanceId: string;
-  publicIp: string;
-  publicDnsName: string;
-  url: string;
-  vpcId: string;
-  subnetId: string;
-  securityGroupId: string;
-  roleArn: string;
-  instanceProfileArn: string;
-}
+const trimTrailingSlash = (value: string) => (value.endsWith("/") ? value.slice(0, -1) : value);
 
-export interface RuntimeLayout {
-  slug: string;
-  serviceName: string;
-  appRoot: string;
-  releaseRoot: string;
-  envFile: string;
-  archivePath: string;
-}
+// ---- Main provisioning effect -----------------------------------------------
 
-// ---- Layout derivation ------------------------------------------------------
+export const Ec2Server = (id: string, props: Ec2ServerProps) =>
+  Effect.gen(function* () {
+    const region = props.region ?? "us-west-2";
+    const availabilityZone = props.availabilityZone ?? `${region}a`;
+    const imageId = yield* resolveImageId(
+      props.imageId ?? (props.osType === "nixos" ? yield* nixosImage() : DEFAULT_IMAGE_ID),
+    );
+    const instanceType = props.instanceType ?? "t3.small";
+    const port = props.port ?? 80;
+    const httpCidrBlocks = props.httpCidrBlocks ?? ["0.0.0.0/0"];
+    const sshCidrBlocks = props.sshCidrBlocks ?? [];
+    const namePrefix = props.tags?.Stage ? `${id}-${props.tags.Stage}` : id;
+    const layout = deriveRuntimeLayout(props.appName);
+    const tags = {
+      Name: id,
+      ManagedBy: "alchemy",
+      Service: props.appName,
+      ...props.tags,
+    };
 
-/** Standard filesystem layout for a deployed app on an EC2 instance. */
-export function deriveRuntimeLayout(appName: string): RuntimeLayout {
-  const slug = sanitizeName(appName);
-  const baseName = `stackpanel-${slug}`;
+    // -- IAM: role + instance profile -----------------------------------------
 
-  return {
-    slug,
-    serviceName: `${baseName}.service`,
-    appRoot: `/opt/${baseName}`,
-    releaseRoot: `/opt/${baseName}/release`,
-    envFile: `/etc/${baseName}.env`,
-    archivePath: `/tmp/${baseName}-release.tar.gz`,
-  };
-}
-
-// ---- Main provisioning function ---------------------------------------------
-
-export async function Ec2Server(
-  id: string,
-  props: Ec2ServerProps,
-): Promise<Ec2Server> {
-  const region = props.region ?? "us-west-2";
-  const availabilityZone = props.availabilityZone ?? `${region}a`;
-  const defaultImageId =
-    props.osType === "nixos"
-      ? await resolveNixosAmi(region)
-      : DEFAULT_IMAGE_ID;
-  const imageId = await resolveImageId(props.imageId ?? defaultImageId, region);
-  const instanceType = props.instanceType ?? "t3.small";
-  const port = props.port ?? 80;
-  const httpCidrBlocks = props.httpCidrBlocks ?? ["0.0.0.0/0"];
-  const sshCidrBlocks = props.sshCidrBlocks ?? [];
-  const vpcCidrBlock = props.vpcCidrBlock ?? "10.42.0.0/16";
-  const subnetCidrBlock = props.subnetCidrBlock ?? "10.42.1.0/24";
-  const rootVolumeSize = props.rootVolumeSize ?? 20;
-  const namePrefix = props.tags?.Stage ? `${id}-${props.tags.Stage}` : id;
-  const layout = deriveRuntimeLayout(props.appName);
-  const tags = {
-    Name: id,
-    ManagedBy: "alchemy",
-    Service: props.appName,
-    ...props.tags,
-  };
-
-  // -- IAM: role + instance profile -------------------------------------------
-
-  const role = await IamRole(`${id}-instance-role`, {
-    roleName: `${namePrefix}-instance-role`,
-    assumeRolePolicy: {
-      Version: "2012-10-17",
-      Statement: [{
-        Effect: "Allow",
-        Principal: { Service: "ec2.amazonaws.com" },
-        Action: "sts:AssumeRole",
-      }],
-    },
-    description: `Allows the EC2 instance for ${props.appName} to read boot-time config and artifacts.`,
-    managedPolicyArns: [
-      "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore",
-    ],
-    policies: [{
-      policyName: `${id}-read-config`,
-      policyDocument: {
+    const role = yield* AWS.IAM.Role(`${id}-instance-role`, {
+      roleName: `${namePrefix}-instance-role`,
+      assumeRolePolicyDocument: {
         Version: "2012-10-17",
         Statement: [
           {
             Effect: "Allow",
-            Action: ["ssm:GetParameter", "ssm:GetParameters", "ssm:GetParametersByPath"],
-            Resource: [
-              `arn:aws:ssm:${region}:*:parameter${props.parameterPath}`,
-              `arn:aws:ssm:${region}:*:parameter${props.parameterPath}/*`,
-            ],
-          },
-          {
-            Effect: "Allow",
-            Action: ["s3:GetBucketLocation", "s3:ListBucket"],
-            Resource: [`arn:aws:s3:::${props.artifactBucket}`],
-            Condition: { StringLike: { "s3:prefix": [props.artifactKey] } },
-          },
-          {
-            Effect: "Allow",
-            Action: ["s3:GetObject"],
-            Resource: [`arn:aws:s3:::${props.artifactBucket}/${props.artifactKey}`],
-          },
-          {
-            Effect: "Allow",
-            Action: ["kms:Decrypt"],
-            Resource: "*",
+            Principal: { Service: "ec2.amazonaws.com" },
+            Action: ["sts:AssumeRole"],
           },
         ],
       },
-    }],
-    tags,
-  });
+      description: `Allows the EC2 instance for ${props.appName} to read boot-time config and artifacts.`,
+      managedPolicyArns: ["arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"],
+      inlinePolicies: {
+        [`${id}-read-config`]: {
+          Version: "2012-10-17",
+          Statement: [
+            {
+              Effect: "Allow",
+              Action: ["ssm:GetParameter", "ssm:GetParameters", "ssm:GetParametersByPath"],
+              Resource: [
+                `arn:aws:ssm:${region}:*:parameter${props.parameterPath}`,
+                `arn:aws:ssm:${region}:*:parameter${props.parameterPath}/*`,
+              ],
+            },
+            {
+              Effect: "Allow",
+              Action: ["s3:GetBucketLocation", "s3:ListBucket"],
+              Resource: [`arn:aws:s3:::${props.artifactBucket}`],
+              Condition: { StringLike: { "s3:prefix": [props.artifactKey] } },
+            },
+            {
+              Effect: "Allow",
+              Action: ["s3:GetObject"],
+              Resource: [`arn:aws:s3:::${props.artifactBucket}/${props.artifactKey}`],
+            },
+            {
+              Effect: "Allow",
+              Action: ["kms:Decrypt"],
+              Resource: "*",
+            },
+          ],
+        },
+      },
+      tags,
+    });
 
-  const instanceProfileName = `${namePrefix}-instance-profile`;
-  const instanceProfile = await IamInstanceProfile(`${id}-instance-profile`, {
-    name: instanceProfileName,
-    roleName: role.roleName,
-    tags,
-  });
+    const instanceProfile = yield* AWS.IAM.InstanceProfile(`${id}-instance-profile`, {
+      instanceProfileName: `${namePrefix}-instance-profile`,
+      roleName: role.roleName,
+      tags,
+    });
 
-  // -- SSM parameters (runtime environment) -----------------------------------
+    // -- SSM parameters (runtime environment) ---------------------------------
 
-  await Promise.all(
-    Object.entries(props.environment).map(([key, value]) => {
-      const name = `${trimTrailingSlash(props.parameterPath)}/${key}`;
-      return SSMParameter(`${id}-env-${key.toLowerCase()}`, {
-        name,
-        description: `Runtime configuration for ${props.appName}: ${key}`,
-        ...(isSecret(value) ? { type: "SecureString", value } : { value }),
-        tags,
-      });
-    }),
-  );
-
-  // -- VPC + networking -------------------------------------------------------
-
-  const vpc = await Vpc(`${id}-vpc`, {
-    cidrBlock: vpcCidrBlock, enableDnsSupport: true, enableDnsHostnames: true, region, tags,
-  });
-
-  const internetGateway = await InternetGateway(`${id}-igw`, { region, tags });
-
-  await InternetGatewayAttachment(`${id}-igw-attachment`, {
-    internetGateway, vpc, region,
-  });
-
-  const routeTable = await RouteTable(`${id}-public-rt`, { vpc, region, tags });
-
-  await Route(`${id}-default-route`, {
-    routeTable, region, destinationCidrBlock: "0.0.0.0/0",
-    target: { internetGateway },
-  });
-
-  const subnet = await Subnet(`${id}-public-subnet`, {
-    vpc, region, cidrBlock: subnetCidrBlock, availabilityZone,
-    mapPublicIpOnLaunch: true, tags,
-  });
-
-  await RouteTableAssociation(`${id}-public-association`, { routeTable, subnet });
-
-  // -- Security group + rules -------------------------------------------------
-
-  const securityGroup = await SecurityGroup(`${id}-sg`, {
-    vpc, region, description: `Ingress rules for ${props.appName}`, tags,
-  });
-
-  await Promise.all(
-    httpCidrBlocks.map((cidr, index) =>
-      SecurityGroupRule(`${id}-http-${index}`, {
-        securityGroup, type: "ingress", protocol: "tcp",
-        fromPort: port, toPort: port, cidrBlocks: [cidr],
-        description: `Allow HTTP traffic on port ${port}`,
-      }),
-    ),
-  );
-
-  if (props.keyName && sshCidrBlocks.length > 0) {
-    await Promise.all(
-      sshCidrBlocks.map((cidr, index) =>
-        SecurityGroupRule(`${id}-ssh-${index}`, {
-          securityGroup, type: "ingress", protocol: "tcp",
-          fromPort: 22, toPort: 22, cidrBlocks: [cidr],
-          description: "Allow SSH access",
+    yield* Effect.forEach(
+      Object.entries(props.environment),
+      ([key, value]) =>
+        AWS.SSM.Parameter(`${id}-env-${key.toLowerCase()}`, {
+          name: `${trimTrailingSlash(props.parameterPath)}/${key}`,
+          description: `Runtime configuration for ${props.appName}: ${key}`,
+          type: Redacted.isRedacted(value) ? "SecureString" : "String",
+          value,
+          tags,
         }),
-      ),
+      { discard: true },
     );
-  }
 
-  // -- EC2 instance -----------------------------------------------------------
+    // -- VPC + networking -----------------------------------------------------
 
-  const userData =
-    props.osType === "nixos"
-      ? buildNixosUserData({ region, parameterPath: props.parameterPath })
-      : buildUserData({
-          appName: props.appName,
-          artifactBucket: props.artifactBucket,
-          artifactKey: props.artifactKey,
-          artifactVersion: props.artifactVersion,
-          layout,
-          parameterPath: props.parameterPath,
-          port,
-          region,
-        });
+    const vpc = yield* AWS.EC2.Vpc(`${id}-vpc`, {
+      cidrBlock: props.vpcCidrBlock ?? "10.42.0.0/16",
+      enableDnsSupport: true,
+      enableDnsHostnames: true,
+      tags,
+    });
 
-  const instance = await Ec2Instance(id, {
-    name: id, ami: imageId, instanceType,
-    subnetId: subnet.subnetId, securityGroupIds: [securityGroup.groupId],
-    keyName: props.keyName ?? undefined, iamInstanceProfile: instanceProfileName,
-    userData, rootVolumeSize, associatePublicIp: true, tags,
-  });
+    const internetGateway = yield* AWS.EC2.InternetGateway(`${id}-igw`, {
+      vpcId: vpc.vpcId,
+      tags,
+    });
 
-  const host = instance.publicDns || instance.publicIp;
-  const url = `http://${host}${port === 80 ? "" : `:${port}`}`;
+    const routeTable = yield* AWS.EC2.RouteTable(`${id}-public-rt`, {
+      vpcId: vpc.vpcId,
+      tags,
+    });
 
-  return {
-    ...props, availabilityZone, imageId, instanceType, port, rootVolumeSize,
-    publicIp: instance.publicIp ?? "",
-    instanceId: instance.instanceId,
-    publicDnsName: instance.publicDns ?? "",
-    url,
-    vpcId: vpc.vpcId,
-    subnetId: subnet.subnetId,
-    securityGroupId: securityGroup.groupId,
-    roleArn: role.arn,
-    instanceProfileArn: instanceProfile.Arn,
-  };
-}
+    yield* AWS.EC2.Route(`${id}-default-route`, {
+      routeTableId: routeTable.routeTableId,
+      destinationCidrBlock: "0.0.0.0/0",
+      gatewayId: internetGateway.internetGatewayId,
+    });
 
-// ---- AMI resolution ---------------------------------------------------------
+    const subnet = yield* AWS.EC2.Subnet(`${id}-public-subnet`, {
+      vpcId: vpc.vpcId,
+      cidrBlock: props.subnetCidrBlock ?? "10.42.1.0/24",
+      availabilityZone,
+      mapPublicIpOnLaunch: true,
+      tags,
+    });
 
-/** Resolve SSM-parameter-style AMI references ({{resolve:ssm:...}}) to real AMI IDs. */
-async function resolveImageId(imageId: string, region: string) {
-  if (imageId.startsWith("ami-")) return imageId;
+    yield* AWS.EC2.RouteTableAssociation(`${id}-public-association`, {
+      routeTableId: routeTable.routeTableId,
+      subnetId: subnet.subnetId,
+    });
 
-  const match = imageId.match(/^\{\{resolve:ssm:([^}:]+)(?::\d+)?\}\}$/);
-  if (!match) return imageId;
+    // -- Security group + rules -----------------------------------------------
 
-  const client = new SSMClient({ region });
-  const response = await client.send(new GetParameterCommand({ Name: match[1] }));
-  const resolvedImageId = response.Parameter?.Value;
-
-  if (!resolvedImageId?.startsWith("ami-")) {
-    throw new Error(`Resolved AMI from SSM parameter ${match[1]} was not a valid EC2 image id.`);
-  }
-  return resolvedImageId;
-}
-
-/** Find the latest Determinate Systems NixOS AMI in the given region. */
-async function resolveNixosAmi(region: string): Promise<string> {
-  const { EC2Client, DescribeImagesCommand } = await import("@aws-sdk/client-ec2");
-  const client = new EC2Client({ region });
-  const images = await client.send(
-    new DescribeImagesCommand({
-      Owners: ["535002876703"],
-      Filters: [
-        { Name: "name", Values: ["determinate/nixos/epoch-1/*"] },
-        { Name: "architecture", Values: ["x86_64"] },
-        { Name: "state", Values: ["available"] },
+    const securityGroup = yield* AWS.EC2.SecurityGroup(`${id}-sg`, {
+      vpcId: vpc.vpcId,
+      description: `Ingress rules for ${props.appName}`,
+      ingress: [
+        ...httpCidrBlocks.map((cidrIpv4) => ({
+          ipProtocol: "tcp",
+          fromPort: port,
+          toPort: port,
+          cidrIpv4,
+          description: `Allow HTTP traffic on port ${port}`,
+        })),
+        ...(props.keyName
+          ? sshCidrBlocks.map((cidrIpv4) => ({
+              ipProtocol: "tcp",
+              fromPort: 22,
+              toPort: 22,
+              cidrIpv4,
+              description: "Allow SSH access",
+            }))
+          : []),
       ],
-    }),
-  );
-  const sorted = (images.Images ?? []).sort((a, b) =>
-    (b.CreationDate ?? "").localeCompare(a.CreationDate ?? ""),
-  );
-  const imageId = sorted[0]?.ImageId;
-  if (!imageId) throw new Error("No Determinate NixOS AMI found in " + region);
-  return imageId;
-}
+      tags,
+    });
 
-// ---- String helpers ---------------------------------------------------------
+    // -- EC2 instance ---------------------------------------------------------
 
-function toAwsTags(tags: Record<string, string>) {
-  return Object.entries(tags).map(([Key, Value]) => ({ Key, Value }));
-}
+    const userData =
+      props.osType === "nixos"
+        ? buildNixosUserData({ region, parameterPath: props.parameterPath })
+        : buildUserData({
+            appName: props.appName,
+            artifactBucket: props.artifactBucket,
+            artifactKey: props.artifactKey,
+            artifactVersion: props.artifactVersion,
+            layout,
+            parameterPath: props.parameterPath,
+            port,
+            region,
+          });
 
-function trimTrailingSlash(value: string) {
-  return value.endsWith("/") ? value.slice(0, -1) : value;
-}
+    const instance = yield* Ec2Instance(id, {
+      name: id,
+      ami: imageId,
+      instanceType,
+      subnetId: subnet.subnetId,
+      securityGroupIds: [securityGroup.groupId],
+      keyName: props.keyName ?? undefined,
+      iamInstanceProfile: instanceProfile.instanceProfileName,
+      userData,
+      rootVolumeSize: props.rootVolumeSize ?? 20,
+      associatePublicIp: true,
+      tags,
+    });
 
-function sanitizeName(value: string) {
-  return value.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "app";
-}
+    const url = Output.all(instance.publicDns, instance.publicIp).pipe(
+      Output.map(([dns, ip]) => `http://${dns || ip}${port === 80 ? "" : `:${port}`}`),
+    );
+
+    return {
+      instanceId: instance.instanceId,
+      publicIp: instance.publicIp,
+      publicDnsName: instance.publicDns,
+      url,
+      vpcId: vpc.vpcId,
+      subnetId: subnet.subnetId,
+      securityGroupId: securityGroup.groupId,
+      roleArn: role.roleArn,
+      instanceProfileArn: instanceProfile.instanceProfileArn,
+    };
+  });

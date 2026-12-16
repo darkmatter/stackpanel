@@ -22,6 +22,7 @@
     flake-parts.url = "github:hercules-ci/flake-parts";
     flake-parts.inputs.nixpkgs-lib.follows = "nixpkgs";
     # Modules used by this repository's .stack/config.nix, not by consumers.
+    alchemy.url = "github:darkmatter/stackpanel-registry?dir=modules/alchemy";
     fly.url = "github:darkmatter/stackpanel-registry?dir=modules/fly";
     javascript.url = "github:darkmatter/stackpanel-registry?dir=modules/javascript";
     nextjs.url = "github:darkmatter/stackpanel-registry?dir=modules/nextjs";

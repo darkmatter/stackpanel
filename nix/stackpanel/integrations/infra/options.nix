@@ -86,7 +86,8 @@ let
         default = { };
         description = ''
           Configuration values passed to the module at runtime.
-          Serialized to JSON in .stack/state/infra-inputs.json.
+          Serialized to JSON in infra-inputs.json in the state directory
+          (stackpanel.dirs.state).
           Values matching ENC[age,...] are decrypted at runtime.
         '';
         example = {
@@ -105,7 +106,7 @@ let
           For external flake modules, prefer providing bunDeps instead
           for pre-validated, reproducible dependencies.
         '';
-        example = { "alchemy" = "^0.81.2"; };
+        example = { "@alchemy.run/neon" = "2.0.0-beta.88"; };
       };
 
       bunDeps = lib.mkOption {
@@ -165,9 +166,9 @@ in
       default = "alchemy";
       description = ''
         IaC framework to use for infrastructure provisioning.
-        Currently only "alchemy" is supported. The deployment Alchemy module at
-        config.stackpanel.deployment.alchemy provides the shared SDK configuration
-        (version, state store, helpers) that this module consumes.
+        Currently only "alchemy" (v2) is supported. Package versions are
+        pinned in versions.nix. The generated stack uses Alchemy's Cloudflare
+        state store when CLOUDFLARE_API_TOKEN is set, and local state otherwise.
       '';
       example = "alchemy";
     };
@@ -292,7 +293,7 @@ in
         type = lib.types.attrsOf lib.types.str;
         default = { };
         description = "Additional package.json dependencies beyond what modules declare";
-        example = { "@alchemy/aws" = "^0.81.2"; };
+        example = { "@alchemy.run/docker" = "2.0.0-beta.88"; };
       };
 
       bun-nix = lib.mkOption {
