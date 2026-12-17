@@ -109,6 +109,9 @@ let
   }).appBuildProviders.bun;
   defaults = (evaluate { }).appBuildProviders.bun.first;
   manifestOps = tuned.files.entries."catalog/packages/app/package.json".ops;
+  computedBun = bun: (evaluate { inherit bun; }).modulesComputedAll.bun;
+  defaultModule = computedBun { };
+  defaultSettings = { install.enable = true; bunInstallFlags = null; };
 
   allTests = [
     testOutputDirField
@@ -116,6 +119,28 @@ let
     testInstallPhaseOnlyCopiesBuildOutput
     testInstallRunsOfflineFromLockfile
     testWorkspaceLifecycleScriptsAreStripped
+    {
+      name = "workspace-module-settings-schema";
+      passed = defaultModule.configPath == "bun"
+        && builtins.attrNames (builtins.fromJSON defaultModule.configSchema).properties == [ "bunInstallFlags" "install" ];
+    }
+    {
+      name = "workspace-module-default-settings";
+      passed = defaultModule.settings == defaultSettings;
+    }
+    {
+      name = "workspace-module-overridden-settings";
+      passed = (computedBun { install.enable = false; bunInstallFlags = [ "--ignore-scripts" ]; }).settings
+        == { install.enable = false; bunInstallFlags = [ "--ignore-scripts" ]; }
+        && (computedBun { bunInstallFlags = [ ]; }).settings == (defaultSettings // { bunInstallFlags = [ ]; });
+    }
+    {
+      name = "workspace-module-serialization-keeps-caches-lazy";
+      passed = (builtins.fromJSON (builtins.toJSON (computedBun {
+        bunDeps = throw "bunDeps forced";
+        fetchBunDeps = throw "fetchBunDeps forced";
+      }))).settings == defaultSettings;
+    }
     {
       name = "workspace-layout-apps-share-the-selected-cache";
       passed = shared.first.bunDeps.drvPath == workspaceCache.drvPath

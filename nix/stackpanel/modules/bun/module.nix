@@ -463,6 +463,35 @@ in
         inherit (meta) icon;
       };
       stackpanel.modules.${meta.id} = {
+        configPath = "bun";
+        configSchema = builtins.toJSON {
+          type = "object";
+          description = "Workspace Bun installer and packaging defaults. Nix-only cache options (package, bunDeps, fetchBunDeps) are configured in Nix.";
+          additionalProperties = false;
+          properties = {
+            install = {
+              type = "object";
+              title = "Workspace Install";
+              description = "Automatic workspace dependency installation settings.";
+              additionalProperties = false;
+              properties.enable = {
+                type = "boolean";
+                title = "Install on shell entry & stack update";
+                description = "Install workspace dependencies on stack update and on shell entry when the lockfile or Bun version changes.";
+                default = true;
+              };
+            };
+            bunInstallFlags = {
+              title = "Bun Install Flags";
+              description = "Replaces all default 'bun install' arguments. Set to null to use platform defaults, or [] to pass no flags.";
+              default = null;
+              anyOf = [
+                { type = "array"; items.type = "string"; }
+                { type = "null"; }
+              ];
+            };
+          };
+        };
         enable = lib.mkDefault (sp.enable && hasBunApps);
         meta = {
           inherit (meta)

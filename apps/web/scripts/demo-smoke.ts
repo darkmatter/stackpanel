@@ -89,14 +89,22 @@ async function main() {
       JSON.stringify(body.data.data) === JSON.stringify(demoEntities.apps),
       "data matches demoEntities.apps",
     );
-    const oldRead = await run(findHandler("GET", "/api/nix/data"),
-      new Request(`${DEMO_BASE_URL}/api/nix/data?entity=modules`));
-    const oldWrite = await run(findHandler("POST", "/api/nix/data"),
+    const oldRead = await run(
+      findHandler("GET", "/api/nix/data"),
+      new Request(`${DEMO_BASE_URL}/api/nix/data?entity=modules`),
+    );
+    const oldWrite = await run(
+      findHandler("POST", "/api/nix/data"),
       new Request(`${DEMO_BASE_URL}/api/nix/data`, {
-        method: "POST", headers: { "content-type": "application/json" },
+        method: "POST",
+        headers: { "content-type": "application/json" },
         body: JSON.stringify({ entity: "modules", key: "fly", data: {} }),
-      }));
-    assert(oldRead.status === 400 && oldWrite.status === 400, "modules are not a generic Nix data entity");
+      }),
+    );
+    assert(
+      oldRead.status === 400 && oldWrite.status === 400,
+      "modules are not a generic Nix data entity",
+    );
   }
 
   {
@@ -138,13 +146,21 @@ async function main() {
       config.projectName === "stackpanel-demo",
       `projectName === stackpanel-demo (got ${config.projectName})`,
     );
-    const enabled = new Set(config.modulesListAll.filter((mod) => mod.enabled).map((mod) => mod.id));
-    assert(config.panelsList.every((panel) => panel.slot && enabled.has(panel.module)),
-      "every mounted panel declares its slot and an enabled owner");
-    assert(config.panelsList.some((panel) => panel.module === "fly" && panel.slot === "app:deployment"),
-      "Fly.io app settings belong to the installed Fly module");
-    assert(!["panels", "panelModules", "panelsComputed", "ui"].some((key) => key in config),
-      "evaluated config does not publish duplicate panel or module catalogs");
+    const enabled = new Set(
+      config.modulesListAll.filter((mod) => mod.enabled).map((mod) => mod.id),
+    );
+    assert(
+      config.panelsList.every((panel) => panel.slot && enabled.has(panel.module)),
+      "every mounted panel declares its slot and an enabled owner",
+    );
+    assert(
+      config.panelsList.some((panel) => panel.module === "fly" && panel.slot === "app:deployment"),
+      "Fly.io app settings belong to the installed Fly module",
+    );
+    assert(
+      !["panels", "panelModules", "panelsComputed", "ui"].some((key) => key in config),
+      "evaluated config does not publish duplicate panel or module catalogs",
+    );
   }
 
   {
@@ -152,10 +168,12 @@ async function main() {
     const transport = createConnectTransport({
       baseUrl: DEMO_BASE_URL,
       useBinaryFormat: false,
-      interceptors: [(next) => (request) => {
-        request.header.set("X-Stackpanel-Project", demoProject.id);
-        return next(request);
-      }],
+      interceptors: [
+        (next) => (request) => {
+          request.header.set("X-Stackpanel-Project", demoProject.id);
+          return next(request);
+        },
+      ],
       fetch: Object.assign(
         (...args: Parameters<typeof fetch>) => {
           const request = new Request(...args);
@@ -169,6 +187,72 @@ async function main() {
       (await client.listModules({})).modules.some((mod) => mod.enabled),
       "lists enabled modules",
     );
+    const bunInitial = (await client.getModule({ moduleId: "bun" })).module;
+    assert(bunInitial?.configPath === "bun", 'bun module exposes configPath === "bun"');
+    const bunSchema = JSON.parse(bunInitial?.configSchema ?? "{}") as {
+      properties?: Record<string, unknown>;
+    };
+    assert(
+      Boolean(bunSchema.properties?.install && bunSchema.properties?.bunInstallFlags),
+      "bun module exposes valid configSchema with install and bunInstallFlags",
+    );
+    const bunInstall = bunInitial?.settings?.install;
+    assert(
+      bunInstall &&
+        typeof bunInstall === "object" &&
+        !Array.isArray(bunInstall) &&
+        bunInstall.enable === true &&
+        bunInitial?.settings?.bunInstallFlags === null,
+      "bun module exposes initial settings (install.enable === true, bunInstallFlags === null)",
+    );
+    await client.updateModuleConfig({
+      moduleId: "bun",
+      settings: {
+        install: { enable: false },
+        bunInstallFlags: ["--linker=isolated", "--offline"],
+      },
+    });
+    const bunPatched = (await client.getModule({ moduleId: "bun" })).module;
+    const bunPatchedInstall = bunPatched?.settings?.install;
+    assert(
+      bunPatchedInstall &&
+        typeof bunPatchedInstall === "object" &&
+        !Array.isArray(bunPatchedInstall) &&
+        bunPatchedInstall.enable === false &&
+        JSON.stringify(bunPatched?.settings?.bunInstallFlags) ===
+          JSON.stringify(["--linker=isolated", "--offline"]),
+      "bun updateModuleConfig persists install.enable=false and bunInstallFlags array",
+    );
+    await client.updateModuleConfig({
+      moduleId: "bun",
+      settings: {
+        install: { enable: true },
+        bunInstallFlags: null,
+      },
+    });
+    const bunReset = (await client.getModule({ moduleId: "bun" })).module;
+    const bunResetInstall = bunReset?.settings?.install;
+    assert(
+      bunResetInstall &&
+        typeof bunResetInstall === "object" &&
+        !Array.isArray(bunResetInstall) &&
+        bunResetInstall.enable === true &&
+        bunReset?.settings?.bunInstallFlags === null,
+      "bun updateModuleConfig persists reset to install.enable=true and bunInstallFlags=null",
+    );
+    const bunOutputs = (await client.getModuleOutputs({ moduleId: "bun" })).outputs;
+    assert(
+      bunOutputs?.packages.some((pkg) => pkg.name === "bun2nix"),
+      "bun outputs include bun2nix package",
+    );
+    assert(
+      bunOutputs?.files.some((file) => file.path === "apps/web/package.json"),
+      "bun outputs include apps/web/package.json generated file",
+    );
+    assert(
+      bunOutputs?.healthchecks.some((hc) => hc.id === "bun-nix-in-sync"),
+      "bun outputs include bun-nix-in-sync healthcheck",
+    );
     const { modules } = await client.listRegistryModules({ query: "playwright", tag: "browser" });
     const entry = modules[0];
     if (!entry || !entry.versions[1]) throw new Error("Missing versioned Playwright demo fixture");
@@ -178,8 +262,11 @@ async function main() {
       (await client.getModule({ moduleId })).module?.enabled === false,
       "install does not enable",
     );
-    assert((await client.getRegistryModule({ moduleId })).module?.installedVersion === entry.versions[1].version,
-      "the registry reports the selected catalog pin independently of enablement");
+    assert(
+      (await client.getRegistryModule({ moduleId })).module?.installedVersion ===
+        entry.versions[1].version,
+      "the registry reports the selected catalog pin independently of enablement",
+    );
     const { preview } = await client.previewModuleEnable({ moduleId });
     const offer = preview?.offers[0];
     if (!offer || preview?.files?.added.includes("playwright.config.ts"))
@@ -199,8 +286,10 @@ async function main() {
       await client.enableModule({ moduleId, answers: [{ ...choice, revision: "stale" }] });
       assert(false, "rejects a stale adoption revision");
     } catch (error) {
-      assert(error instanceof ConnectError && error.code === Code.FailedPrecondition,
-        "rejects a stale adoption revision");
+      assert(
+        error instanceof ConnectError && error.code === Code.FailedPrecondition,
+        "rejects a stale adoption revision",
+      );
     }
     await client.enableModule({ moduleId, answers });
     await client.updateModuleConfig({
@@ -225,8 +314,10 @@ async function main() {
     );
     assert(detail.module?.source?.ref === "demo-branch", "update persists the ref override");
     const updated = (await client.getRegistryModule({ moduleId })).module;
-    assert(updated?.installed && updated.installedVersion === undefined,
-      "a custom ref remains installed without inventing a catalog version");
+    assert(
+      updated?.installed && updated.installedVersion === undefined,
+      "a custom ref remains installed without inventing a catalog version",
+    );
     assert(
       (await client.getModuleOutputs({ moduleId })).outputs?.files.some(
         (file) => file.path === "playwright.config.ts",
@@ -234,24 +325,33 @@ async function main() {
       "enabled module contributes outputs",
     );
     try {
-      const bound = client.runModuleAction({ moduleId, actionId: "inspect" }, {
-        headers: { "X-Stackpanel-UI-Grant": "unissued-demo-grant" },
-      });
+      const bound = client.runModuleAction(
+        { moduleId, actionId: "inspect" },
+        {
+          headers: { "X-Stackpanel-UI-Grant": "unissued-demo-grant" },
+        },
+      );
       await bound[Symbol.asyncIterator]().next();
       assert(false, "rejects unissued panel grants");
     } catch (error) {
-      assert(error instanceof ConnectError && error.code === Code.PermissionDenied,
-        "rejects unissued panel grants instead of running as the host");
+      assert(
+        error instanceof ConnectError && error.code === Code.PermissionDenied,
+        "rejects unissued panel grants instead of running as the host",
+      );
     }
     const events = [];
     for await (const response of client.runModuleAction({ moduleId, actionId: "inspect" }))
       events.push(response.event);
-    assert(events.some((event) => event.case === "stdout" && event.value.includes('"workers": 2')) &&
-      events.some((event) => event.case === "exitCode" && event.value === 0),
-      "the declared inspect action streams this module's current settings and exits");
+    assert(
+      events.some((event) => event.case === "stdout" && event.value.includes('"workers": 2')) &&
+        events.some((event) => event.case === "exitCode" && event.value === 0),
+      "the declared inspect action streams this module's current settings and exits",
+    );
     await client.disableModule({ moduleId });
-    assert((await client.getModuleOutputs({ moduleId })).outputs?.files.length === 0,
-      "disable removes the contribution without uninstalling the module");
+    assert(
+      (await client.getModuleOutputs({ moduleId })).outputs?.files.length === 0,
+      "disable removes the contribution without uninstalling the module",
+    );
     await client.uninstallModule({ moduleId });
     assert(
       (await client.getRegistryModule({ moduleId })).module?.installed === false,
