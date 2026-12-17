@@ -137,8 +137,8 @@ let
     {
       name = "workspace-module-serialization-keeps-caches-lazy";
       passed = (builtins.fromJSON (builtins.toJSON (computedBun {
-        bunDeps = throw "bunDeps forced";
-        fetchBunDeps = throw "fetchBunDeps forced";
+        bunDeps = abort "bunDeps forced";
+        fetchBunDeps = abort "fetchBunDeps forced";
       }))).settings == defaultSettings;
     }
     {
