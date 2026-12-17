@@ -1,0 +1,400 @@
+---
+title: Full Walkthrough
+description: Build and deploy a TanStack Start app with local services, SOPS secrets, git hooks, VS Code / Zed nixd, and Alchemy v2
+icon: map
+---
+
+import { Steps, Step } from "fumadocs-ui/components/steps";
+import { Callout } from "fumadocs-ui/components/callout";
+import { Cards, Card } from "fumadocs-ui/components/card";
+
+This guide walks through setting up a real project from scratch: reproducible Nix devshell, a **TanStack Start** web app, local PostgreSQL/Redis + `.lan` HTTPS routing, SOPS-encrypted secrets with type-safe `@gen/env`, pre-commit hooks, **VS Code / Zed `nixd`** IntelliSense, and deploying to Cloudflare + Neon with **Alchemy v2**.
+
+<Callout type="info">
+  **One key rule for `.stack/config.nix`:** everything inside `.stack/config.nix` is already scoped to `stackpanel.*`. Write `enable = true;`, `apps.web = ...;`, and `alchemy = ...;` directly at the top level (use `stackpanel.*` only when writing standalone Nix modules).
+</Callout>
+
+## Prerequisites
+
+- [Nix](https://nixos.org/download.html) with flakes enabled (the [Determinate Nix Installer](https://github.com/DeterminateSystems/nix-installer) sets this up out of the box)
+- [direnv](https://direnv.net/) (recommended so the devshell activates automatically when you `cd` into the repo)
+
+<Steps>
+
+<Step>
+
+## 1. Initialize the repository & flake inputs
+
+Create a git repository and scaffold the starter flake:
+
+```bash
+mkdir my-app && cd my-app
+git init
+nix flake init -t github:darkmatter/stackpanel
+```
+
+Add the standalone **Alchemy v2** and **OxLint** modules from `stackpanel-registry` to `flake.nix`:
+
+```nix
+# flake.nix
+{
+  description = "My fullstack app powered by Stackpanel";
+
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    stackpanel.url = "github:darkmatter/stackpanel";
+    alchemy.url = "github:darkmatter/stackpanel-registry?dir=modules/alchemy";
+    oxlint.url = "github:darkmatter/stackpanel-registry?dir=modules/oxlint";
+  };
+
+  outputs =
+    { self, stackpanel, ... }@inputs:
+    stackpanel.lib.mkFlake {
+      inherit inputs self;
+    };
+}
+```
+
+Enable direnv (or enter manually with `nix develop`):
+
+```bash
+echo "use flake ." > .envrc
+git add flake.nix .stack/config.nix .envrc
+direnv allow
+```
+
+Once the shell loads, you get Prelude's interactive shell helpers:
+
+```bash
+motd           # show project banner, ports, and feature chips
+menu           # interactive command palette
+stack status   # inspect services and agent status
+stack doctor   # run health checks across the environment
+```
+
+</Step>
+
+<Step>
+
+## 2. Create a TanStack Start app & local services
+
+Scaffold your web app under `apps/web` (for example with `bun create @tanstack/start apps/web` or your existing workspace package), then declare the toolchain, local Postgres/Redis/Caddy services, and app in `.stack/config.nix`:
+
+```nix
+# .stack/config.nix
+{ pkgs, ... }:
+{
+  enable = true;
+  name = "my-app";
+
+  # Toolchains installed into the devshell
+  languages = {
+    javascript = {
+      enable = true;
+      package = pkgs.nodejs_24;
+      bun = {
+        enable = true;
+        install.enable = true;
+      };
+    };
+    typescript.enable = true;
+  };
+
+  # Local backing services with deterministic ports (no port clashes across repos)
+  globalServices = {
+    enable = true;
+    project-name = "my-app";
+    caddy.enable = true;
+    postgres = {
+      enable = true;
+      databases = [ "my_app" ];
+    };
+    redis.enable = true;
+  };
+
+  # Local HTTPS reverse proxy: https://my-app.lan
+  caddy = {
+    enable = true;
+    project-name = "my-app";
+    tld = "lan";
+  };
+
+  apps.web = {
+    name = "web";
+    description = "TanStack Start web app";
+    path = "apps/web";
+    type = "bun";
+    domain = "@"; # routes https://my-app.lan -> web's deterministic port
+    tls = true;
+
+    bun = {
+      enable = true;
+      buildPhase = "./node_modules/.bin/vite build";
+      startScript = "node .output/server/index.mjs";
+    };
+
+    framework.tanstack-start.enable = true;
+    linting.oxlint.enable = true;
+  };
+}
+```
+
+Start your background services and app together via `process-compose`:
+
+```bash
+dev
+```
+
+Stackpanel assigns deterministic ports to Postgres, Redis, and `apps.web` (exposed as `STACKPANEL_WEB_PORT`, `STACKPANEL_POSTGRES_PORT`, etc.) and proxies `https://my-app.lan` directly to `apps.web`.
+
+</Step>
+
+<Step>
+
+## 3. Set up SOPS secrets & type-safe `@gen/env`
+
+Stackpanel encrypts secrets with **SOPS + AGE** under `.stack/secrets/vars/` and generates a type-safe TypeScript env package (`@gen/env`) so you never commit plaintext `.env` files.
+
+Add secrets and app environment declarations to `.stack/config.nix`:
+
+```nix
+# .stack/config.nix (additions)
+{
+  secrets = {
+    enable = true;
+    backend = "sops";
+    codegen.typescript = {
+      name = "env";
+      directory = "packages/gen/env/src";
+      language = "CODEGEN_LANGUAGE_TYPESCRIPT";
+    };
+  };
+
+  # App runtime env vars -> codegen produces typed loaders in @gen/env
+  apps.web.env = {
+    BETTER_AUTH_SECRET = {
+      required = true;
+      sops = "/shared/better-auth-secret";
+      description = "Signing secret for Better Auth sessions.";
+    };
+    POSTGRES_URL = {
+      sops = "/dev/postgres-url";
+      description = "Postgres connection string (bound from Neon in production).";
+    };
+    PUBLIC_APP_URL = {
+      value = "https://my-app.lan";
+      required = false;
+    };
+  };
+
+  # Deploy-time credentials (separate scope loaded only during deploys / CI)
+  envs.deploy = {
+    CLOUDFLARE_ACCOUNT_ID = {
+      secret = true;
+      sops = "/shared/cloudflare-account-id";
+    };
+    CLOUDFLARE_API_TOKEN = {
+      secret = true;
+      sops = "/shared/cloudflare-api-token";
+    };
+    NEON_API_KEY = {
+      secret = true;
+      sops = "/shared/neon-api-key";
+    };
+  };
+}
+```
+
+Store encrypted values with `sops` (or `stack vars set`) and rebuild the generated env package:
+
+```bash
+# Edit encrypted SOPS files directly (Stackpanel generates .stack/secrets/.sops.yaml)
+sops .stack/secrets/vars/shared.sops.yaml
+sops .stack/secrets/vars/dev.sops.yaml
+
+# Regenerate packages/gen/env/src
+stack codegen build env
+```
+
+Import `@gen/env` inside your TanStack Start server code for validated, typed access to your runtime variables. See [Secrets](/docs/secrets) for team key sharing and `.stack/secrets/bin/rekey.sh`.
+
+</Step>
+
+<Step>
+
+## 4. Enable pre-commit hooks & linting
+
+Turn on `git-hooks` so every commit runs Nix formatting and your apps' configured linters (`oxlint`, `gofmt`, etc.) automatically:
+
+```nix
+# .stack/config.nix (additions)
+{
+  git-hooks = {
+    enable = true;
+    nixfmt.enable = true;
+  };
+}
+```
+
+Because `apps.web.linting.oxlint.enable = true` is already set, the `git-hooks` module automatically registers `oxlint` into `pre-commit` alongside `nixfmt`, and cleans up stale `/nix/store` hook references whenever you enter the devshell.
+
+</Step>
+
+<Step>
+
+## 5. Set up IDE integration (VS Code & Zed + `nixd`)
+
+Enable IDE generation so every teammate gets the exact same editor settings, Nix LSP (`nixd`), formatter (`nixfmt`), recommended extensions, and devshell terminal:
+
+```nix
+# .stack/config.nix (additions)
+{
+  ide = {
+    enable = true;
+    vscode = {
+      enable = true;
+      output-mode = "settingsJson"; # writes .vscode/settings.json
+    };
+    zed = {
+      enable = true;
+      output-mode = "dotZed"; # writes .zed/settings.json
+    };
+  };
+}
+```
+
+Reload the shell (`direnv reload` or `exit && nix develop`) and open the repo in VS Code or Zed:
+
+- **Full `nixd` IntelliSense out of the box:** Stackpanel configures `nixd` against your project's evaluated `stackpanelOptions` (including installed registry modules like `alchemy`). You get autocomplete, hover descriptions, and go-to-definition for `apps.web.*`, `alchemy.*`, `alchemy.resources.<id>.*`, `alchemy.providers.<id>.*`, and `apps.web.deployment.alchemy.*`.
+- **Devshell-backed terminal:** VS Code's default terminal profile automatically loads the Nix devshell so `bun`, `stack`, and `alchemy:*` commands use the pinned toolchain versions.
+
+See [IDE Integration](/docs/ide) for custom VS Code extensions, debug launch configs, and Zed settings.
+
+</Step>
+
+<Step>
+
+## 6. Deploy with Alchemy v2
+
+Enable the standalone Alchemy v2 module, wire `apps.web.deployment`, and declare any shared cloud resources (like Neon Postgres, Cloudflare R2, or Upstash Redis) in the fixed-point resource graph:
+
+```nix
+# .stack/config.nix
+{ config, pkgs, ... }:
+let
+  a = config.alchemy.lib;
+  res = config.alchemy.resources;
+in
+{
+  # ... previous sections ...
+
+  modules.alchemy.enable = true;
+
+  apps.web.deployment = {
+    enable = true;
+    backend = "alchemy";
+    host = "cloudflare";
+    alchemy = {
+      logicalId = "Web";
+      include = [ "Web" ];
+      domain = "my-app.com";
+      stagingDomain = "staging.my-app.com";
+    };
+  };
+
+  alchemy = {
+    entrypoint = "alchemy.run.ts";
+    stateBackend = "cloudflare";
+    codegenMode = "explicit"; # shadcn-style: never clobbers edited files
+    devEnable = true;         # registers opt-in `alchemy-dev` process-compose service
+    devAutoStart = false;
+
+    resources = {
+      db = {
+        kind = "component";
+        provider = "neon";
+        construct = "NeonProject";
+        id = "Postgres";
+        props = {
+          region = "aws-us-east-1";
+          pgVersion = 17;
+        };
+      };
+
+      uploads = {
+        provider = "cloudflare";
+        construct = "R2.Bucket";
+        id = "Uploads";
+      };
+
+      # Bind sibling resources into the auto-derived `web` app resource
+      web.props.env = {
+        UPLOADS = res.uploads;
+        DATABASE_URL = a.redacted res.db.out.connectionUri;
+      };
+    };
+
+    outputs.dbUrl = res.db.out.connectionUri;
+  };
+}
+```
+
+Install the Alchemy v2 workspace packages (`alchemy`, `effect`, `@alchemy.run/cloudflare`, `@alchemy.run/frontend-frameworks`, `@alchemy.run/neon`), then generate the standalone TypeScript scaffolds and deploy:
+
+```bash
+# 1. Generate committed, zero-Stackpanel TypeScript files (`alchemy.run.ts` + `alchemy/resources/*.ts`)
+alchemy:generate
+
+# 2. Inspect or selectively update after editing `.stack/config.nix`
+alchemy:generate --status
+alchemy:generate --diff
+alchemy:generate --only resources/web --overwrite
+
+# 3. Preview and deploy
+alchemy:plan staging
+stack deploy web --env staging
+alchemy:deploy prod
+
+# 4. Optional live dev loop against cloud resources
+alchemy:dev
+```
+
+Because `alchemy.run.ts` and `alchemy/resources/*.ts` are plain Alchemy v2 + Effect v4 TypeScript with zero `@stackpanel/*` imports, commit them to git and run `bunx alchemy deploy ./alchemy.run.ts --stage production` directly in CI — no Nix required in your deploy runner.
+
+</Step>
+
+<Step>
+
+## 7. Day-2 workflows
+
+- **Health checks:** run `stack doctor` to verify Nix, secrets, services, Alchemy CLI, and scaffold sync status.
+- **Visual dashboard:** open [Stackpanel Studio](/docs/studio) to inspect apps, services, SOPS variables, Alchemy resources, and one-click actions (`generate`, `plan`, `drift`, `deploy`).
+- **Add more modules:** browse [stackpanel-registry](https://github.com/darkmatter/stackpanel-registry) for languages, frameworks, and tools (`rust`, `python`, `playwright`, `fly`, `terraform`, etc.) and add them as flake inputs.
+- **Eject anytime:** everything generated (`.vscode/settings.json`, `alchemy.run.ts`, `alchemy/resources/*.ts`, `packages/gen/env/`) is standard project code — deleting `.stack/` and `flake.nix` leaves a normal standalone repo.
+
+</Step>
+
+</Steps>
+
+## Deep-Dive Guides
+
+<Cards>
+  <Card title="Alchemy v2 Deployment" href="/docs/deployment/alchemy">
+    Symbolic AST helpers, bundled providers (`docker`, `upstash`, `aws-ec2`), and custom provider modules
+  </Card>
+  <Card title="Secrets & Variables" href="/docs/secrets">
+    SOPS + AGE recipients, team rekeying, and `@gen/env` runtime loaders
+  </Card>
+  <Card title="IDE Integration" href="/docs/ide">
+    VS Code & Zed settings, `nixd` IntelliSense, and devshell terminal loaders
+  </Card>
+  <Card title="Local Services" href="/docs/services">
+    PostgreSQL, Redis, Minio, and `process-compose` orchestration
+  </Card>
+  <Card title="Networking & Local TLS" href="/docs/networking">
+    Deterministic ports, Caddy `.lan` domains, and Step CA certificates
+  </Card>
+  <Card title="Defining Apps & CI" href="/docs/apps-ci">
+    App frameworks, toolchains, and GitHub Actions workflow generation
+  </Card>
+</Cards>

@@ -2,8 +2,8 @@
   "pages": [
     "---Getting Started---",
     "index",
-
     "quick-start",
+    "walkthrough",
     "...studio",
     "agent",
     "---Core Concepts---",

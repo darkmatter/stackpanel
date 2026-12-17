@@ -6,16 +6,16 @@ icon: cloud
 
 import { Callout } from "fumadocs-ui/components/callout";
 
-Cloudflare deployment in Stackpanel is driven by app deployment config plus the infra deployment module.
+Cloudflare deployment in Stackpanel is driven by app deployment config using the standalone [Alchemy v2 module](./alchemy) (or the `infra` deployment module for legacy `infra:deploy` stacks).
 
 ## How Cloudflare Deployment Works
 
-- Set `deployment.enable = true` on an app
-- Set `deployment.host = "cloudflare"` (or rely on `stackpanel.deployment.defaultHost`)
-- Enable one framework flag (for example `framework.tanstack-start.enable = true`)
-- Run `infra:deploy`
+- Enable `modules.alchemy.enable = true` (from `github:darkmatter/stackpanel-registry?dir=modules/alchemy`)
+- Set `deployment.enable = true`, `deployment.backend = "alchemy"`, and `deployment.host = "cloudflare"` on an app
+- Enable one framework flag (for example `framework.waku.enable = true` or `framework.tanstack-start.enable = true`)
+- Run `alchemy:generate` and `stack deploy <app>`
 
-The infra deployment module maps `framework × cloudflare` to the right Alchemy resource.
+The Cloudflare provider module maps `cloudflare:<framework>` to the matching Alchemy v2 construct (`@alchemy.run/cloudflare` + `@alchemy.run/frontend-frameworks`).
 
 ## Configuration
 
@@ -62,33 +62,40 @@ stackpanel.apps.web = {
 
 ## Supported Framework Mapping
 
-Current Cloudflare mappings in the infra deployment module:
+Built-in Cloudflare adapter mappings (`stackpanel.alchemy.adapters."cloudflare:<framework>"`):
 
-- `tanstack-start` -> `TanStackStart`
-- `nextjs` -> `Nextjs`
-- `vite` -> `cloudflare.Vite`
-- `hono` -> `cloudflare.Worker`
-- `astro` -> `Astro`
-- `remix` -> `Remix`
-- `nuxt` -> `Nuxt`
+- `waku` → `Website.Waku`
+- `tanstack-start` → `Website.Vite`
+- `nextjs` → `Website.Nextjs`
+- `vite` → `Website.Vite`
+- `astro` → `Website.Astro`
+- `sveltekit` → `Website.SvelteKit`
+- `nuxt` → `Website.Nuxt`
+- `static-site` → `Website.StaticSite`
+- `vinext` → `Website.Vinext`
+- `vocs` → `Website.Vocs`
+- `foldkit` → `Website.Foldkit`
+- `hono` / `worker` → `Worker`
 
 ## Deploy Commands
 
 ```bash
-# Deploy active infra modules (including Cloudflare deployment module)
-infra:deploy
+# Scaffold Alchemy v2 resources and alchemy.run.ts
+alchemy:generate
 
-# Stage-specific deploy
-infra:deploy --stage staging
+# Deploy a single app (scoped via --include)
+stack deploy web --env staging
 
-# Destroy stage resources
-infra:destroy --stage staging
+# Deploy or destroy the full Alchemy stack
+alchemy:deploy prod
+alchemy:destroy staging
 ```
 
-`bindings` are read from environment variables at deploy time; names listed in `secrets` are wrapped with `alchemy.secret(...)`.
+App `env` entries with `sops` or `secret = true` are emitted as Effect `Redacted.make(process.env.KEY ?? "")` bindings automatically.
 
 ## Related Docs
 
+- [Alchemy v2](./alchemy)
 - [Infrastructure](./infrastructure)
 - [Deployment Overview](./)
 - [Fly.io](./fly)

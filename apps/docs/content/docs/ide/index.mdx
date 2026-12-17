@@ -43,32 +43,36 @@ Like all Stackpanel-generated files, IDE config files are standard files in stan
 ## Quick Example
 
 ```nix
-stackpanel.ide = {
-  enable = true;
-
-  vscode = {
+# .stack/config.nix
+{
+  ide = {
     enable = true;
 
-    # Recommend extensions for the team
-    extensions = [
-      "jnoortheen.nix-ide"
-      "esbenp.prettier-vscode"
-      "dbaeumer.vscode-eslint"
-      "bradlc.vscode-tailwindcss"
-    ];
+    vscode = {
+      enable = true;
+      output-mode = "settingsJson"; # writes .vscode/settings.json
 
-    # Workspace settings
-    settings = {
-      "editor.formatOnSave" = true;
-      "editor.defaultFormatter" = "esbenp.prettier-vscode";
-      "nix.enableLanguageServer" = true;
-      "nix.serverPath" = "nil";
+      # Recommend additional extensions for the team (`jnoortheen.nix-ide` is added automatically)
+      extensions = [
+        "bradlc.vscode-tailwindcss"
+        "golang.go"
+      ];
+
+      # Optional workspace setting overrides (nixd + nixfmt are already configured automatically)
+      settings = {
+        "editor.formatOnSave" = true;
+      };
+    };
+
+    zed = {
+      enable = true;
+      output-mode = "dotZed"; # writes .zed/settings.json
     };
   };
-};
+}
 ```
 
-This generates `.vscode/settings.json` and `.vscode/extensions.json` with the specified configuration. When a team member opens the project in VS Code, they're prompted to install the recommended extensions and the settings apply automatically.
+Stackpanel automatically wires **`nixd`** (`stackpanel-nixd`) and **`nixfmt`** into `.vscode/settings.json` and `.zed/settings.json`, pointing `nixd` at your project's evaluated `stackpanelOptions` (including installed registry modules such as `alchemy`). That gives you autocomplete, hover documentation, and go-to-definition inside `.stack/config.nix` with zero manual LSP setup.
 
 ## Devshell Environment Loading
 

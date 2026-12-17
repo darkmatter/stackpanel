@@ -46,3 +46,13 @@ in
   };
 }
 ```
+
+## Bundled Providers & Extension Points
+
+Default provider modules under `modules/alchemy/nix/providers/` follow the same public contract as external modules:
+
+- **NPM providers:** `aws`, `cloudflare` (with 13 framework adapters), `docker`, `github`, `neon`.
+- **Scaffolded custom providers:** `upstash` (`alchemy/providers/upstash-redis.ts`) and `aws-ec2` (`alchemy/providers/ec2-instance.ts` + `ec2-lifecycle.ts`, chained onto `AWS.providers()` via `dependsOn = [ "aws" ]`).
+- **Extension hooks:** third-party modules contribute `stackpanel.alchemy.providers.<id>` (`package` or `localModule` + `files` + `dependsOn` + `deployEnvs`), `stackpanel.alchemy.adapters."<host>:<framework>"`, and `stackpanel.alchemy.resources.<id>` (including multi-file custom components via `emit` + `extraFiles`).
+
+See the public [Alchemy v2 Deployment Guide](../deployment/alchemy) for full workflow and symbolic AST documentation.

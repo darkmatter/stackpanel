@@ -246,7 +246,7 @@ Outputs with `sensitive = true` are marked for encryption in the storage backend
 
 ### Dependencies
 
-NPM dependencies are declared in `module.nix` and merged into the generated `packages/infra/package.json`:
+NPM dependencies are declared in `module.nix` and merged into the generated `packages/gen/infra/package.json`:
 
 ```nix
 dependencies = {
@@ -299,7 +299,7 @@ nix/stackpanel/infra/modules/my-module/
     constants.ts       # shared constants
 ```
 
-In `module.nix`, set `path = ./impl;` (pointing to the directory). The codegen copies all `*.ts` files from the directory to `packages/infra/modules/my-module/`.
+In `module.nix`, set `path = ./impl;` (pointing to the directory). The codegen copies all `*.ts` files from the directory to `packages/gen/infra/modules/my-module/`.
 
 Import between files uses standard relative imports:
 
@@ -336,7 +336,7 @@ Study these modules as examples:
 - **Use adopt patterns**: Check if a resource exists before creating it, especially for IAM roles and KMS keys
 - **JSON-encode complex outputs**: Outputs must be strings. Use `JSON.stringify()` for arrays and objects
 - **Test locally**: Run `infra:deploy --stage dev-$USER` to test without affecting shared infrastructure
-- **Check the generated code**: Look at `packages/infra/modules/<your-module>.ts` to verify the codegen output matches your source
+- **Check the generated code**: Look at `packages/gen/infra/modules/<your-module>.ts` to verify the codegen output matches your source
 
 ## Reference
 
