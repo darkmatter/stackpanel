@@ -752,7 +752,7 @@ export const demoPanels = [
   ]),
   statusPanel("healthchecks-status", "healthchecks", "Healthchecks", "activity", 5, [
     { label: "Overall", value: "healthy", status: "ok" },
-    { label: "Passing", value: "8 / 8", status: "ok" },
+    { label: "Passing", value: "9 / 9", status: "ok" },
     { label: "Last run", value: "just now", status: "ok" },
   ]),
   bunAppsPanel,
@@ -782,6 +782,7 @@ export const demoNixConfig = {
   theme: { palette: "tokyo-night" },
   packages: [
     { module: "bun", name: "bun", version: "1.2.4", attrPath: "bun", source: "devshell" },
+    { module: "bun", name: "bun2nix", version: "1.5.2", attrPath: "bun2nix", source: "devshell" },
     { module: "go", name: "go", version: "1.25.0", attrPath: "go", source: "devshell" },
     {
       module: "postgres",
@@ -1413,9 +1414,13 @@ export const demoHealthSummary = {
           severity: "HEALTHCHECK_SEVERITY_WARNING",
           httpUrl: "http://docs.stackpanel-demo.localhost",
         }),
+        check("bun-nix-in-sync", "bun.nix in sync", "bun", "bun.nix matches bun.lock", {
+          type: "HEALTHCHECK_TYPE_SCRIPT",
+          severity: "HEALTHCHECK_SEVERITY_WARNING",
+        }),
       ],
-      healthyCount: 2,
-      totalCount: 2,
+      healthyCount: 3,
+      totalCount: 3,
       lastUpdated: NOW,
     },
     go: {
@@ -1461,8 +1466,8 @@ export const demoHealthSummary = {
       lastUpdated: NOW,
     },
   },
-  totalHealthy: 8,
-  totalChecks: 8,
+  totalHealthy: 9,
+  totalChecks: 9,
   lastUpdated: NOW,
 };
 
@@ -1473,6 +1478,41 @@ export const demoModuleSeeds: DemoModuleSeed[] = [
     id: "bun",
     enabled: true,
     apps: bunConfigPanel.apps,
+    configPath: "bun",
+    configSchema: JSON.stringify({
+      type: "object",
+      description:
+        "Workspace Bun installer and packaging defaults. Nix-only cache options (package, bunDeps, fetchBunDeps) are configured in Nix.",
+      additionalProperties: false,
+      properties: {
+        install: {
+          type: "object",
+          title: "Workspace Install",
+          description: "Automatic workspace dependency installation settings.",
+          additionalProperties: false,
+          properties: {
+            enable: {
+              type: "boolean",
+              title: "Install on shell entry & stack update",
+              description:
+                "Install workspace dependencies on stack update and on shell entry when the lockfile or Bun version changes.",
+              default: true,
+            },
+          },
+        },
+        bunInstallFlags: {
+          title: "Bun Install Flags",
+          description:
+            "Replaces all default 'bun install' arguments. Set to null to use platform defaults, or [] to pass no flags.",
+          default: null,
+          anyOf: [{ type: "array", items: { type: "string" } }, { type: "null" }],
+        },
+      },
+    }),
+    settings: {
+      install: { enable: true },
+      bunInstallFlags: null,
+    },
     meta: {
       name: "Bun",
       description: "Bun/TypeScript application support with bun2nix packaging",
@@ -1480,7 +1520,7 @@ export const demoModuleSeeds: DemoModuleSeed[] = [
       category: "language",
       author: "Stackpanel",
       version: "1.0.0",
-      homepage: "https://bun.sh",
+      homepage: "https://nix-community.github.io/bun2nix/building-packages/hook.html",
     },
     source: builtinSource,
     features: features({
@@ -1493,7 +1533,7 @@ export const demoModuleSeeds: DemoModuleSeed[] = [
     requires: [],
     conflicts: [],
     priority: 20,
-    tags: ["bun", "typescript", "javascript"],
+    tags: ["bun", "bun2nix", "typescript", "javascript", "nodejs", "runtime", "package-manager"],
     healthcheckModule: "bun",
   },
   {
@@ -1860,9 +1900,33 @@ export const demoGeneratedFiles = {
       size: 1280,
       contentHash: "demo",
     },
+    {
+      path: "apps/web/package.json",
+      enable: true,
+      mode: "0644",
+      module: "bun",
+      source: "bun",
+      description: "Generated workspace package manifest for apps/web",
+      existsOnDisk: true,
+      isStale: false,
+      size: 940,
+      contentHash: "demo",
+    },
+    {
+      path: "apps/docs/package.json",
+      enable: true,
+      mode: "0644",
+      module: "bun",
+      source: "bun",
+      description: "Generated workspace package manifest for apps/docs",
+      existsOnDisk: true,
+      isStale: false,
+      size: 720,
+      contentHash: "demo",
+    },
   ],
-  totalCount: 2,
+  totalCount: 4,
   staleCount: 0,
-  enabledCount: 2,
+  enabledCount: 4,
   lastUpdated: NOW,
 };
