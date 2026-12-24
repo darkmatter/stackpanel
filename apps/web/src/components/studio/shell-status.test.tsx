@@ -8,7 +8,7 @@ import {
 } from "@stackpanel/proto/agent/v1/shell";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { ShellStatus } from "./shell-status";
 
 vi.mock("@/lib/agent-provider", () => ({ useAgentContext: () => ({ isConnected: true }) }));

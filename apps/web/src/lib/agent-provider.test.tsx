@@ -6,7 +6,7 @@ import { ProjectService } from "@stackpanel/proto/agent/v1/project";
 import { ShellService } from "@stackpanel/proto/agent/v1/shell";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { AgentProvider, useAgentContext, useModuleServiceClient } from "./agent-provider";
 import { useAgentRpcClient } from "./use-agent";
 
