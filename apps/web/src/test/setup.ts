@@ -1,5 +1,5 @@
 import { cleanup } from "@testing-library/react";
-import { afterEach, vi } from "vitest";
+import { afterEach, vi } from "vite-plus/test";
 
 // Cleanup after each test case (e.g., clearing jsdom)
 afterEach(() => {
@@ -18,7 +18,12 @@ const localStorageMock = {
 	length: 0,
 	key: vi.fn(),
 };
-global.localStorage = localStorageMock as Storage;
+// Vitest exposes happy-dom's getter-only property, so plain assignment throws.
+Object.defineProperty(global, "localStorage", {
+	value: localStorageMock,
+	configurable: true,
+	writable: true,
+});
 
 // Mock WebSocket
 class MockWebSocket {

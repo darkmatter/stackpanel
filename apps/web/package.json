@@ -26,11 +26,11 @@
     "e2e:test:headed": "playwright test --headed",
     "e2e:test:ui": "playwright test --ui",
     "serve": "vite preview",
-    "test": "vitest run --exclude 'src/test/integration/**'",
-    "test:all": "vitest run --testTimeout=120000",
-    "test:coverage": "vitest run --coverage --exclude 'src/test/integration/**'",
-    "test:integration": "vitest run --include 'src/test/integration/**' --testTimeout=120000",
-    "test:watch": "vitest --exclude 'src/test/integration/**'",
+    "test": "vp test run --exclude 'src/test/integration/**'",
+    "test:all": "vp test run --testTimeout=120000",
+    "test:coverage": "vp test run --coverage --exclude 'src/test/integration/**'",
+    "test:integration": "vp test run --include 'src/test/integration/**' --testTimeout=120000",
+    "test:watch": "vp test watch --exclude 'src/test/integration/**'",
     "web:dev": "vite --host",
     "widgets:check": "bun src/components/studio/panels/shared/spec/generate-widget-catalog.ts --check",
     "widgets:generate": "bun src/components/studio/panels/shared/spec/generate-widget-catalog.ts"
@@ -144,13 +144,13 @@
     "@types/react": "19.2.14",
     "@types/react-dom": "19.2.3",
     "@vitejs/plugin-react": "^6.0.1",
-    "@vitest/coverage-v8": "^4.0.16",
+    "@vitest/coverage-v8": "5.1.0",
     "alchemy": "catalog:",
     "happy-dom": "^20.1.0",
     "jsdom": "^29.1.1",
     "msw": "^2.14.5",
     "typescript": "^6.0.3",
     "vite": "^8.0.7",
-    "vitest": "^4.0.16"
+    "vite-plus": "catalog:"
   }
 }

@@ -6,7 +6,7 @@
  *   src/test/integration/agent.integration.test.ts
  */
 
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { AgentHttpClient, type TurboPackageGraphResult } from "./agent";
 
 describe("Agent REST credential boundary", () => {
