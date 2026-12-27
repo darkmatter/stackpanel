@@ -9,72 +9,47 @@
 // Additionally, you should also exclude this file from your linter and/or formatter to prevent it from being checked or modified.
 
 import { Route as rootRouteImport } from './routes/__root'
-import { Route as SuccessRouteImport } from './routes/success'
-import { Route as StudioRouteImport } from './routes/studio'
-import { Route as PricingRouteImport } from './routes/pricing'
-import { Route as LoginRouteImport } from './routes/login'
-import { Route as DemoRouteImport } from './routes/demo'
-import { Route as DashboardRouteImport } from './routes/dashboard'
-import { Route as AiRouteImport } from './routes/ai'
 import { Route as IndexRouteImport } from './routes/index'
-import { Route as StudioIndexRouteImport } from './routes/studio/index'
+import { Route as AiRouteImport } from './routes/ai'
+import { Route as DashboardRouteImport } from './routes/dashboard'
+import { Route as DemoRouteImport } from './routes/demo'
+import { Route as LoginRouteImport } from './routes/login'
+import { Route as PricingRouteImport } from './routes/pricing'
+import { Route as StudioRouteImport } from './routes/studio'
+import { Route as SuccessRouteImport } from './routes/success'
 import { Route as DocsIndexRouteImport } from './routes/docs/index'
-import { Route as StudioVariablesRouteImport } from './routes/studio/variables'
-import { Route as StudioTerminalRouteImport } from './routes/studio/terminal'
-import { Route as StudioTeamRouteImport } from './routes/studio/team'
-import { Route as StudioTasksRouteImport } from './routes/studio/tasks'
-import { Route as StudioSetupRouteImport } from './routes/studio/setup'
-import { Route as StudioServicesRouteImport } from './routes/studio/services'
-import { Route as StudioRoadmapRouteImport } from './routes/studio/roadmap'
-import { Route as StudioProcessesRouteImport } from './routes/studio/processes'
-import { Route as StudioPanelsRouteImport } from './routes/studio/panels'
-import { Route as StudioPackagesRouteImport } from './routes/studio/packages'
-import { Route as StudioNetworkRouteImport } from './routes/studio/network'
-import { Route as StudioModulesRouteImport } from './routes/studio/modules'
-import { Route as StudioLocalConfigRouteImport } from './routes/studio/local-config'
-import { Route as StudioInspectorRouteImport } from './routes/studio/inspector'
-import { Route as StudioInfraRouteImport } from './routes/studio/infra'
-import { Route as StudioFilesRouteImport } from './routes/studio/files'
-import { Route as StudioFeatureFlagsRouteImport } from './routes/studio/feature-flags'
-import { Route as StudioDevshellsRouteImport } from './routes/studio/devshells'
-import { Route as StudioDeployRouteImport } from './routes/studio/deploy'
-import { Route as StudioDashboardRouteImport } from './routes/studio/dashboard'
-import { Route as StudioConfigurationRouteImport } from './routes/studio/configuration'
-import { Route as StudioChecksRouteImport } from './routes/studio/checks'
-import { Route as StudioAppsRouteImport } from './routes/studio/apps'
 import { Route as DocsSplatRouteImport } from './routes/docs/$'
-import { Route as StudioMModuleIdRouteImport } from './routes/studio/m.$moduleId'
-import { Route as ApiTrpcSplatRouteImport } from './routes/api/trpc.$'
+import { Route as StudioIndexRouteImport } from './routes/studio/index'
+import { Route as StudioAppsRouteImport } from './routes/studio/apps'
+import { Route as StudioChecksRouteImport } from './routes/studio/checks'
+import { Route as StudioConfigurationRouteImport } from './routes/studio/configuration'
+import { Route as StudioDashboardRouteImport } from './routes/studio/dashboard'
+import { Route as StudioDeployRouteImport } from './routes/studio/deploy'
+import { Route as StudioDevshellsRouteImport } from './routes/studio/devshells'
+import { Route as StudioFeatureFlagsRouteImport } from './routes/studio/feature-flags'
+import { Route as StudioFilesRouteImport } from './routes/studio/files'
+import { Route as StudioInfraRouteImport } from './routes/studio/infra'
+import { Route as StudioInspectorRouteImport } from './routes/studio/inspector'
+import { Route as StudioLocalConfigRouteImport } from './routes/studio/local-config'
+import { Route as StudioModulesRouteImport } from './routes/studio/modules'
+import { Route as StudioNetworkRouteImport } from './routes/studio/network'
+import { Route as StudioPackagesRouteImport } from './routes/studio/packages'
+import { Route as StudioPanelsRouteImport } from './routes/studio/panels'
+import { Route as StudioProcessesRouteImport } from './routes/studio/processes'
+import { Route as StudioRoadmapRouteImport } from './routes/studio/roadmap'
+import { Route as StudioServicesRouteImport } from './routes/studio/services'
+import { Route as StudioSetupRouteImport } from './routes/studio/setup'
+import { Route as StudioTasksRouteImport } from './routes/studio/tasks'
+import { Route as StudioTeamRouteImport } from './routes/studio/team'
+import { Route as StudioTerminalRouteImport } from './routes/studio/terminal'
+import { Route as StudioVariablesRouteImport } from './routes/studio/variables'
 import { Route as ApiAuthSplatRouteImport } from './routes/api/auth.$'
+import { Route as ApiTrpcSplatRouteImport } from './routes/api/trpc.$'
+import { Route as StudioMModuleIdRouteImport } from './routes/studio/m.$moduleId'
 
-const SuccessRoute = SuccessRouteImport.update({
-  id: '/success',
-  path: '/success',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const StudioRoute = StudioRouteImport.update({
-  id: '/studio',
-  path: '/studio',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const PricingRoute = PricingRouteImport.update({
-  id: '/pricing',
-  path: '/pricing',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const LoginRoute = LoginRouteImport.update({
-  id: '/login',
-  path: '/login',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const DemoRoute = DemoRouteImport.update({
-  id: '/demo',
-  path: '/demo',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const DashboardRoute = DashboardRouteImport.update({
-  id: '/dashboard',
-  path: '/dashboard',
+const IndexRoute = IndexRouteImport.update({
+  id: '/',
+  path: '/',
   getParentRoute: () => rootRouteImport,
 } as any)
 const AiRoute = AiRouteImport.update({
@@ -82,9 +57,44 @@ const AiRoute = AiRouteImport.update({
   path: '/ai',
   getParentRoute: () => rootRouteImport,
 } as any)
-const IndexRoute = IndexRouteImport.update({
-  id: '/',
-  path: '/',
+const DashboardRoute = DashboardRouteImport.update({
+  id: '/dashboard',
+  path: '/dashboard',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DemoRoute = DemoRouteImport.update({
+  id: '/demo',
+  path: '/demo',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const LoginRoute = LoginRouteImport.update({
+  id: '/login',
+  path: '/login',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const PricingRoute = PricingRouteImport.update({
+  id: '/pricing',
+  path: '/pricing',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const StudioRoute = StudioRouteImport.update({
+  id: '/studio',
+  path: '/studio',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SuccessRoute = SuccessRouteImport.update({
+  id: '/success',
+  path: '/success',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DocsIndexRoute = DocsIndexRouteImport.update({
+  id: '/docs/',
+  path: '/docs/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DocsSplatRoute = DocsSplatRouteImport.update({
+  id: '/docs/$',
+  path: '/docs/$',
   getParentRoute: () => rootRouteImport,
 } as any)
 const StudioIndexRoute = StudioIndexRouteImport.update({
@@ -92,114 +102,9 @@ const StudioIndexRoute = StudioIndexRouteImport.update({
   path: '/',
   getParentRoute: () => StudioRoute,
 } as any)
-const DocsIndexRoute = DocsIndexRouteImport.update({
-  id: '/docs/',
-  path: '/docs/',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const StudioVariablesRoute = StudioVariablesRouteImport.update({
-  id: '/variables',
-  path: '/variables',
-  getParentRoute: () => StudioRoute,
-} as any)
-const StudioTerminalRoute = StudioTerminalRouteImport.update({
-  id: '/terminal',
-  path: '/terminal',
-  getParentRoute: () => StudioRoute,
-} as any)
-const StudioTeamRoute = StudioTeamRouteImport.update({
-  id: '/team',
-  path: '/team',
-  getParentRoute: () => StudioRoute,
-} as any)
-const StudioTasksRoute = StudioTasksRouteImport.update({
-  id: '/tasks',
-  path: '/tasks',
-  getParentRoute: () => StudioRoute,
-} as any)
-const StudioSetupRoute = StudioSetupRouteImport.update({
-  id: '/setup',
-  path: '/setup',
-  getParentRoute: () => StudioRoute,
-} as any)
-const StudioServicesRoute = StudioServicesRouteImport.update({
-  id: '/services',
-  path: '/services',
-  getParentRoute: () => StudioRoute,
-} as any)
-const StudioRoadmapRoute = StudioRoadmapRouteImport.update({
-  id: '/roadmap',
-  path: '/roadmap',
-  getParentRoute: () => StudioRoute,
-} as any)
-const StudioProcessesRoute = StudioProcessesRouteImport.update({
-  id: '/processes',
-  path: '/processes',
-  getParentRoute: () => StudioRoute,
-} as any)
-const StudioPanelsRoute = StudioPanelsRouteImport.update({
-  id: '/panels',
-  path: '/panels',
-  getParentRoute: () => StudioRoute,
-} as any)
-const StudioPackagesRoute = StudioPackagesRouteImport.update({
-  id: '/packages',
-  path: '/packages',
-  getParentRoute: () => StudioRoute,
-} as any)
-const StudioNetworkRoute = StudioNetworkRouteImport.update({
-  id: '/network',
-  path: '/network',
-  getParentRoute: () => StudioRoute,
-} as any)
-const StudioModulesRoute = StudioModulesRouteImport.update({
-  id: '/modules',
-  path: '/modules',
-  getParentRoute: () => StudioRoute,
-} as any)
-const StudioLocalConfigRoute = StudioLocalConfigRouteImport.update({
-  id: '/local-config',
-  path: '/local-config',
-  getParentRoute: () => StudioRoute,
-} as any)
-const StudioInspectorRoute = StudioInspectorRouteImport.update({
-  id: '/inspector',
-  path: '/inspector',
-  getParentRoute: () => StudioRoute,
-} as any)
-const StudioInfraRoute = StudioInfraRouteImport.update({
-  id: '/infra',
-  path: '/infra',
-  getParentRoute: () => StudioRoute,
-} as any)
-const StudioFilesRoute = StudioFilesRouteImport.update({
-  id: '/files',
-  path: '/files',
-  getParentRoute: () => StudioRoute,
-} as any)
-const StudioFeatureFlagsRoute = StudioFeatureFlagsRouteImport.update({
-  id: '/feature-flags',
-  path: '/feature-flags',
-  getParentRoute: () => StudioRoute,
-} as any)
-const StudioDevshellsRoute = StudioDevshellsRouteImport.update({
-  id: '/devshells',
-  path: '/devshells',
-  getParentRoute: () => StudioRoute,
-} as any)
-const StudioDeployRoute = StudioDeployRouteImport.update({
-  id: '/deploy',
-  path: '/deploy',
-  getParentRoute: () => StudioRoute,
-} as any)
-const StudioDashboardRoute = StudioDashboardRouteImport.update({
-  id: '/dashboard',
-  path: '/dashboard',
-  getParentRoute: () => StudioRoute,
-} as any)
-const StudioConfigurationRoute = StudioConfigurationRouteImport.update({
-  id: '/configuration',
-  path: '/configuration',
+const StudioAppsRoute = StudioAppsRouteImport.update({
+  id: '/apps',
+  path: '/apps',
   getParentRoute: () => StudioRoute,
 } as any)
 const StudioChecksRoute = StudioChecksRouteImport.update({
@@ -207,30 +112,125 @@ const StudioChecksRoute = StudioChecksRouteImport.update({
   path: '/checks',
   getParentRoute: () => StudioRoute,
 } as any)
-const StudioAppsRoute = StudioAppsRouteImport.update({
-  id: '/apps',
-  path: '/apps',
+const StudioConfigurationRoute = StudioConfigurationRouteImport.update({
+  id: '/configuration',
+  path: '/configuration',
   getParentRoute: () => StudioRoute,
 } as any)
-const DocsSplatRoute = DocsSplatRouteImport.update({
-  id: '/docs/$',
-  path: '/docs/$',
+const StudioDashboardRoute = StudioDashboardRouteImport.update({
+  id: '/dashboard',
+  path: '/dashboard',
+  getParentRoute: () => StudioRoute,
+} as any)
+const StudioDeployRoute = StudioDeployRouteImport.update({
+  id: '/deploy',
+  path: '/deploy',
+  getParentRoute: () => StudioRoute,
+} as any)
+const StudioDevshellsRoute = StudioDevshellsRouteImport.update({
+  id: '/devshells',
+  path: '/devshells',
+  getParentRoute: () => StudioRoute,
+} as any)
+const StudioFeatureFlagsRoute = StudioFeatureFlagsRouteImport.update({
+  id: '/feature-flags',
+  path: '/feature-flags',
+  getParentRoute: () => StudioRoute,
+} as any)
+const StudioFilesRoute = StudioFilesRouteImport.update({
+  id: '/files',
+  path: '/files',
+  getParentRoute: () => StudioRoute,
+} as any)
+const StudioInfraRoute = StudioInfraRouteImport.update({
+  id: '/infra',
+  path: '/infra',
+  getParentRoute: () => StudioRoute,
+} as any)
+const StudioInspectorRoute = StudioInspectorRouteImport.update({
+  id: '/inspector',
+  path: '/inspector',
+  getParentRoute: () => StudioRoute,
+} as any)
+const StudioLocalConfigRoute = StudioLocalConfigRouteImport.update({
+  id: '/local-config',
+  path: '/local-config',
+  getParentRoute: () => StudioRoute,
+} as any)
+const StudioModulesRoute = StudioModulesRouteImport.update({
+  id: '/modules',
+  path: '/modules',
+  getParentRoute: () => StudioRoute,
+} as any)
+const StudioNetworkRoute = StudioNetworkRouteImport.update({
+  id: '/network',
+  path: '/network',
+  getParentRoute: () => StudioRoute,
+} as any)
+const StudioPackagesRoute = StudioPackagesRouteImport.update({
+  id: '/packages',
+  path: '/packages',
+  getParentRoute: () => StudioRoute,
+} as any)
+const StudioPanelsRoute = StudioPanelsRouteImport.update({
+  id: '/panels',
+  path: '/panels',
+  getParentRoute: () => StudioRoute,
+} as any)
+const StudioProcessesRoute = StudioProcessesRouteImport.update({
+  id: '/processes',
+  path: '/processes',
+  getParentRoute: () => StudioRoute,
+} as any)
+const StudioRoadmapRoute = StudioRoadmapRouteImport.update({
+  id: '/roadmap',
+  path: '/roadmap',
+  getParentRoute: () => StudioRoute,
+} as any)
+const StudioServicesRoute = StudioServicesRouteImport.update({
+  id: '/services',
+  path: '/services',
+  getParentRoute: () => StudioRoute,
+} as any)
+const StudioSetupRoute = StudioSetupRouteImport.update({
+  id: '/setup',
+  path: '/setup',
+  getParentRoute: () => StudioRoute,
+} as any)
+const StudioTasksRoute = StudioTasksRouteImport.update({
+  id: '/tasks',
+  path: '/tasks',
+  getParentRoute: () => StudioRoute,
+} as any)
+const StudioTeamRoute = StudioTeamRouteImport.update({
+  id: '/team',
+  path: '/team',
+  getParentRoute: () => StudioRoute,
+} as any)
+const StudioTerminalRoute = StudioTerminalRouteImport.update({
+  id: '/terminal',
+  path: '/terminal',
+  getParentRoute: () => StudioRoute,
+} as any)
+const StudioVariablesRoute = StudioVariablesRouteImport.update({
+  id: '/variables',
+  path: '/variables',
+  getParentRoute: () => StudioRoute,
+} as any)
+const ApiAuthSplatRoute = ApiAuthSplatRouteImport.update({
+  id: '/api/auth/$',
+  path: '/api/auth/$',
   getParentRoute: () => rootRouteImport,
-} as any)
-const StudioMModuleIdRoute = StudioMModuleIdRouteImport.update({
-  id: '/m/$moduleId',
-  path: '/m/$moduleId',
-  getParentRoute: () => StudioRoute,
 } as any)
 const ApiTrpcSplatRoute = ApiTrpcSplatRouteImport.update({
   id: '/api/trpc/$',
   path: '/api/trpc/$',
   getParentRoute: () => rootRouteImport,
 } as any)
-const ApiAuthSplatRoute = ApiAuthSplatRouteImport.update({
-  id: '/api/auth/$',
-  path: '/api/auth/$',
-  getParentRoute: () => rootRouteImport,
+const StudioMModuleIdRoute = StudioMModuleIdRouteImport.update({
+  id: '/m/$moduleId',
+  path: '/m/$moduleId',
+  getParentRoute: () => StudioRoute,
 } as any)
 
 export interface FileRoutesByFullPath {
@@ -486,46 +486,11 @@ export interface RootRouteChildren {
 
 declare module '@tanstack/react-router' {
   interface FileRoutesByPath {
-    '/success': {
-      id: '/success'
-      path: '/success'
-      fullPath: '/success'
-      preLoaderRoute: typeof SuccessRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/studio': {
-      id: '/studio'
-      path: '/studio'
-      fullPath: '/studio'
-      preLoaderRoute: typeof StudioRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/pricing': {
-      id: '/pricing'
-      path: '/pricing'
-      fullPath: '/pricing'
-      preLoaderRoute: typeof PricingRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/login': {
-      id: '/login'
-      path: '/login'
-      fullPath: '/login'
-      preLoaderRoute: typeof LoginRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/demo': {
-      id: '/demo'
-      path: '/demo'
-      fullPath: '/demo'
-      preLoaderRoute: typeof DemoRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/dashboard': {
-      id: '/dashboard'
-      path: '/dashboard'
-      fullPath: '/dashboard'
-      preLoaderRoute: typeof DashboardRouteImport
+    '/': {
+      id: '/'
+      path: '/'
+      fullPath: '/'
+      preLoaderRoute: typeof IndexRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/ai': {
@@ -535,11 +500,60 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AiRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/': {
-      id: '/'
-      path: '/'
-      fullPath: '/'
-      preLoaderRoute: typeof IndexRouteImport
+    '/dashboard': {
+      id: '/dashboard'
+      path: '/dashboard'
+      fullPath: '/dashboard'
+      preLoaderRoute: typeof DashboardRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/demo': {
+      id: '/demo'
+      path: '/demo'
+      fullPath: '/demo'
+      preLoaderRoute: typeof DemoRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/login': {
+      id: '/login'
+      path: '/login'
+      fullPath: '/login'
+      preLoaderRoute: typeof LoginRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/pricing': {
+      id: '/pricing'
+      path: '/pricing'
+      fullPath: '/pricing'
+      preLoaderRoute: typeof PricingRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/studio': {
+      id: '/studio'
+      path: '/studio'
+      fullPath: '/studio'
+      preLoaderRoute: typeof StudioRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/success': {
+      id: '/success'
+      path: '/success'
+      fullPath: '/success'
+      preLoaderRoute: typeof SuccessRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/docs/': {
+      id: '/docs/'
+      path: '/docs'
+      fullPath: '/docs/'
+      preLoaderRoute: typeof DocsIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/docs/$': {
+      id: '/docs/$'
+      path: '/docs/$'
+      fullPath: '/docs/$'
+      preLoaderRoute: typeof DocsSplatRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/studio/': {
@@ -549,158 +563,11 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof StudioIndexRouteImport
       parentRoute: typeof StudioRoute
     }
-    '/docs/': {
-      id: '/docs/'
-      path: '/docs'
-      fullPath: '/docs/'
-      preLoaderRoute: typeof DocsIndexRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/studio/variables': {
-      id: '/studio/variables'
-      path: '/variables'
-      fullPath: '/studio/variables'
-      preLoaderRoute: typeof StudioVariablesRouteImport
-      parentRoute: typeof StudioRoute
-    }
-    '/studio/terminal': {
-      id: '/studio/terminal'
-      path: '/terminal'
-      fullPath: '/studio/terminal'
-      preLoaderRoute: typeof StudioTerminalRouteImport
-      parentRoute: typeof StudioRoute
-    }
-    '/studio/team': {
-      id: '/studio/team'
-      path: '/team'
-      fullPath: '/studio/team'
-      preLoaderRoute: typeof StudioTeamRouteImport
-      parentRoute: typeof StudioRoute
-    }
-    '/studio/tasks': {
-      id: '/studio/tasks'
-      path: '/tasks'
-      fullPath: '/studio/tasks'
-      preLoaderRoute: typeof StudioTasksRouteImport
-      parentRoute: typeof StudioRoute
-    }
-    '/studio/setup': {
-      id: '/studio/setup'
-      path: '/setup'
-      fullPath: '/studio/setup'
-      preLoaderRoute: typeof StudioSetupRouteImport
-      parentRoute: typeof StudioRoute
-    }
-    '/studio/services': {
-      id: '/studio/services'
-      path: '/services'
-      fullPath: '/studio/services'
-      preLoaderRoute: typeof StudioServicesRouteImport
-      parentRoute: typeof StudioRoute
-    }
-    '/studio/roadmap': {
-      id: '/studio/roadmap'
-      path: '/roadmap'
-      fullPath: '/studio/roadmap'
-      preLoaderRoute: typeof StudioRoadmapRouteImport
-      parentRoute: typeof StudioRoute
-    }
-    '/studio/processes': {
-      id: '/studio/processes'
-      path: '/processes'
-      fullPath: '/studio/processes'
-      preLoaderRoute: typeof StudioProcessesRouteImport
-      parentRoute: typeof StudioRoute
-    }
-    '/studio/panels': {
-      id: '/studio/panels'
-      path: '/panels'
-      fullPath: '/studio/panels'
-      preLoaderRoute: typeof StudioPanelsRouteImport
-      parentRoute: typeof StudioRoute
-    }
-    '/studio/packages': {
-      id: '/studio/packages'
-      path: '/packages'
-      fullPath: '/studio/packages'
-      preLoaderRoute: typeof StudioPackagesRouteImport
-      parentRoute: typeof StudioRoute
-    }
-    '/studio/network': {
-      id: '/studio/network'
-      path: '/network'
-      fullPath: '/studio/network'
-      preLoaderRoute: typeof StudioNetworkRouteImport
-      parentRoute: typeof StudioRoute
-    }
-    '/studio/modules': {
-      id: '/studio/modules'
-      path: '/modules'
-      fullPath: '/studio/modules'
-      preLoaderRoute: typeof StudioModulesRouteImport
-      parentRoute: typeof StudioRoute
-    }
-    '/studio/local-config': {
-      id: '/studio/local-config'
-      path: '/local-config'
-      fullPath: '/studio/local-config'
-      preLoaderRoute: typeof StudioLocalConfigRouteImport
-      parentRoute: typeof StudioRoute
-    }
-    '/studio/inspector': {
-      id: '/studio/inspector'
-      path: '/inspector'
-      fullPath: '/studio/inspector'
-      preLoaderRoute: typeof StudioInspectorRouteImport
-      parentRoute: typeof StudioRoute
-    }
-    '/studio/infra': {
-      id: '/studio/infra'
-      path: '/infra'
-      fullPath: '/studio/infra'
-      preLoaderRoute: typeof StudioInfraRouteImport
-      parentRoute: typeof StudioRoute
-    }
-    '/studio/files': {
-      id: '/studio/files'
-      path: '/files'
-      fullPath: '/studio/files'
-      preLoaderRoute: typeof StudioFilesRouteImport
-      parentRoute: typeof StudioRoute
-    }
-    '/studio/feature-flags': {
-      id: '/studio/feature-flags'
-      path: '/feature-flags'
-      fullPath: '/studio/feature-flags'
-      preLoaderRoute: typeof StudioFeatureFlagsRouteImport
-      parentRoute: typeof StudioRoute
-    }
-    '/studio/devshells': {
-      id: '/studio/devshells'
-      path: '/devshells'
-      fullPath: '/studio/devshells'
-      preLoaderRoute: typeof StudioDevshellsRouteImport
-      parentRoute: typeof StudioRoute
-    }
-    '/studio/deploy': {
-      id: '/studio/deploy'
-      path: '/deploy'
-      fullPath: '/studio/deploy'
-      preLoaderRoute: typeof StudioDeployRouteImport
-      parentRoute: typeof StudioRoute
-    }
-    '/studio/dashboard': {
-      id: '/studio/dashboard'
-      path: '/dashboard'
-      fullPath: '/studio/dashboard'
-      preLoaderRoute: typeof StudioDashboardRouteImport
-      parentRoute: typeof StudioRoute
-    }
-    '/studio/configuration': {
-      id: '/studio/configuration'
-      path: '/configuration'
-      fullPath: '/studio/configuration'
-      preLoaderRoute: typeof StudioConfigurationRouteImport
+    '/studio/apps': {
+      id: '/studio/apps'
+      path: '/apps'
+      fullPath: '/studio/apps'
+      preLoaderRoute: typeof StudioAppsRouteImport
       parentRoute: typeof StudioRoute
     }
     '/studio/checks': {
@@ -710,26 +577,159 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof StudioChecksRouteImport
       parentRoute: typeof StudioRoute
     }
-    '/studio/apps': {
-      id: '/studio/apps'
-      path: '/apps'
-      fullPath: '/studio/apps'
-      preLoaderRoute: typeof StudioAppsRouteImport
+    '/studio/configuration': {
+      id: '/studio/configuration'
+      path: '/configuration'
+      fullPath: '/studio/configuration'
+      preLoaderRoute: typeof StudioConfigurationRouteImport
       parentRoute: typeof StudioRoute
     }
-    '/docs/$': {
-      id: '/docs/$'
-      path: '/docs/$'
-      fullPath: '/docs/$'
-      preLoaderRoute: typeof DocsSplatRouteImport
+    '/studio/dashboard': {
+      id: '/studio/dashboard'
+      path: '/dashboard'
+      fullPath: '/studio/dashboard'
+      preLoaderRoute: typeof StudioDashboardRouteImport
+      parentRoute: typeof StudioRoute
+    }
+    '/studio/deploy': {
+      id: '/studio/deploy'
+      path: '/deploy'
+      fullPath: '/studio/deploy'
+      preLoaderRoute: typeof StudioDeployRouteImport
+      parentRoute: typeof StudioRoute
+    }
+    '/studio/devshells': {
+      id: '/studio/devshells'
+      path: '/devshells'
+      fullPath: '/studio/devshells'
+      preLoaderRoute: typeof StudioDevshellsRouteImport
+      parentRoute: typeof StudioRoute
+    }
+    '/studio/feature-flags': {
+      id: '/studio/feature-flags'
+      path: '/feature-flags'
+      fullPath: '/studio/feature-flags'
+      preLoaderRoute: typeof StudioFeatureFlagsRouteImport
+      parentRoute: typeof StudioRoute
+    }
+    '/studio/files': {
+      id: '/studio/files'
+      path: '/files'
+      fullPath: '/studio/files'
+      preLoaderRoute: typeof StudioFilesRouteImport
+      parentRoute: typeof StudioRoute
+    }
+    '/studio/infra': {
+      id: '/studio/infra'
+      path: '/infra'
+      fullPath: '/studio/infra'
+      preLoaderRoute: typeof StudioInfraRouteImport
+      parentRoute: typeof StudioRoute
+    }
+    '/studio/inspector': {
+      id: '/studio/inspector'
+      path: '/inspector'
+      fullPath: '/studio/inspector'
+      preLoaderRoute: typeof StudioInspectorRouteImport
+      parentRoute: typeof StudioRoute
+    }
+    '/studio/local-config': {
+      id: '/studio/local-config'
+      path: '/local-config'
+      fullPath: '/studio/local-config'
+      preLoaderRoute: typeof StudioLocalConfigRouteImport
+      parentRoute: typeof StudioRoute
+    }
+    '/studio/modules': {
+      id: '/studio/modules'
+      path: '/modules'
+      fullPath: '/studio/modules'
+      preLoaderRoute: typeof StudioModulesRouteImport
+      parentRoute: typeof StudioRoute
+    }
+    '/studio/network': {
+      id: '/studio/network'
+      path: '/network'
+      fullPath: '/studio/network'
+      preLoaderRoute: typeof StudioNetworkRouteImport
+      parentRoute: typeof StudioRoute
+    }
+    '/studio/packages': {
+      id: '/studio/packages'
+      path: '/packages'
+      fullPath: '/studio/packages'
+      preLoaderRoute: typeof StudioPackagesRouteImport
+      parentRoute: typeof StudioRoute
+    }
+    '/studio/panels': {
+      id: '/studio/panels'
+      path: '/panels'
+      fullPath: '/studio/panels'
+      preLoaderRoute: typeof StudioPanelsRouteImport
+      parentRoute: typeof StudioRoute
+    }
+    '/studio/processes': {
+      id: '/studio/processes'
+      path: '/processes'
+      fullPath: '/studio/processes'
+      preLoaderRoute: typeof StudioProcessesRouteImport
+      parentRoute: typeof StudioRoute
+    }
+    '/studio/roadmap': {
+      id: '/studio/roadmap'
+      path: '/roadmap'
+      fullPath: '/studio/roadmap'
+      preLoaderRoute: typeof StudioRoadmapRouteImport
+      parentRoute: typeof StudioRoute
+    }
+    '/studio/services': {
+      id: '/studio/services'
+      path: '/services'
+      fullPath: '/studio/services'
+      preLoaderRoute: typeof StudioServicesRouteImport
+      parentRoute: typeof StudioRoute
+    }
+    '/studio/setup': {
+      id: '/studio/setup'
+      path: '/setup'
+      fullPath: '/studio/setup'
+      preLoaderRoute: typeof StudioSetupRouteImport
+      parentRoute: typeof StudioRoute
+    }
+    '/studio/tasks': {
+      id: '/studio/tasks'
+      path: '/tasks'
+      fullPath: '/studio/tasks'
+      preLoaderRoute: typeof StudioTasksRouteImport
+      parentRoute: typeof StudioRoute
+    }
+    '/studio/team': {
+      id: '/studio/team'
+      path: '/team'
+      fullPath: '/studio/team'
+      preLoaderRoute: typeof StudioTeamRouteImport
+      parentRoute: typeof StudioRoute
+    }
+    '/studio/terminal': {
+      id: '/studio/terminal'
+      path: '/terminal'
+      fullPath: '/studio/terminal'
+      preLoaderRoute: typeof StudioTerminalRouteImport
+      parentRoute: typeof StudioRoute
+    }
+    '/studio/variables': {
+      id: '/studio/variables'
+      path: '/variables'
+      fullPath: '/studio/variables'
+      preLoaderRoute: typeof StudioVariablesRouteImport
+      parentRoute: typeof StudioRoute
+    }
+    '/api/auth/$': {
+      id: '/api/auth/$'
+      path: '/api/auth/$'
+      fullPath: '/api/auth/$'
+      preLoaderRoute: typeof ApiAuthSplatRouteImport
       parentRoute: typeof rootRouteImport
-    }
-    '/studio/m/$moduleId': {
-      id: '/studio/m/$moduleId'
-      path: '/m/$moduleId'
-      fullPath: '/studio/m/$moduleId'
-      preLoaderRoute: typeof StudioMModuleIdRouteImport
-      parentRoute: typeof StudioRoute
     }
     '/api/trpc/$': {
       id: '/api/trpc/$'
@@ -738,12 +738,12 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiTrpcSplatRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/api/auth/$': {
-      id: '/api/auth/$'
-      path: '/api/auth/$'
-      fullPath: '/api/auth/$'
-      preLoaderRoute: typeof ApiAuthSplatRouteImport
-      parentRoute: typeof rootRouteImport
+    '/studio/m/$moduleId': {
+      id: '/studio/m/$moduleId'
+      path: '/m/$moduleId'
+      fullPath: '/studio/m/$moduleId'
+      preLoaderRoute: typeof StudioMModuleIdRouteImport
+      parentRoute: typeof StudioRoute
     }
   }
 }
