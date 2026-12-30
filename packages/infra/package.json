@@ -9,7 +9,7 @@
     "@stackpanel/api": "workspace:*",
     "@trpc/client": "catalog:",
     "alchemy": "catalog:",
-    "better-auth": "^1.6.1",
+    "better-auth": "catalog:",
     "effect": "catalog:",
     "sst": "^3.17.25",
     "superjson": "^2.2.6"
